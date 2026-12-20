@@ -277,20 +277,176 @@ jobs:
           echo "Restored source files:"
           find app/src/main -type f | sort
 
-      - name: Inspect source activity anchors
+      - name: Add synchronized playback audio
         run: |
           python3 - <<'PY'
           from pathlib import Path
-          p = Path("app/src/main/java/com/cupcake/scrubengine/MainActivity.kt")
-          lines = p.read_text().splitlines()
-          for i, line in enumerate(lines[:180], 1):
-              print(f"{i}: {line}")
-          print("---- PLAYBACK MATCHES ----")
-          for i, line in enumerate(lines, 1):
-              if any(token in line for token in ("isPlaying", "togglePlayback", "runNextPlayFrame", "stopPlayback", "activePl", "onDestroy")):
-                  print(f"{i}: {line}")
+          import re
+
+          root = Path("app/src/main/java/com/cupcake/scrubengine")
+          main = root / "MainActivity.kt"
+          s = main.read_text()
+
+          field_pattern = r"(?m)^(\\s*)private var isPlaying = false\\s*$"
+          def add_audio_field(match):
+              indent = match.group(1)
+              return indent + "private val playbackAudio by lazy { PlaybackAudioController(applicationContext) }\\n" + match.group(0)
+          s, field_count = re.subn(field_pattern, add_audio_field, s, count=1)
+          if field_count != 1:
+              raise SystemExit("Could not find MainActivity playback state field")
+
+          stop_pattern = r"(?s)    private fun stopPlayback\\(\\) \\{.*?\\n    \\}"
+          stop_replacement = """    private fun stopPlayback() {
+                  if (!isPlaying) {
+                      playbackAudio.pause()
+                      return
+                  }
+                  isPlaying = false
+                  handler.removeCallbacks(playRunnable)
+                  playbackAudio.pause()
+                  btnPlay.setIconType(IconView.Type.PLAY)
+              }"""
+          s, stop_count = re.subn(stop_pattern, lambda _: stop_replacement, s, count=1)
+          if stop_count != 1:
+              raise SystemExit("MainActivity stopPlayback method mismatch")
+
+          active_pattern = r"(?m)^(\\s*)val activePl = pl\\n"
+          def add_audio_call(match):
+              indent = match.group(1)
+              return f"{indent}val activePl = pl\\n{indent}playbackAudio.play(activePl.clip.sourceKey, activePl.clip.uri, fallbackSourceMs)\\n"
+          s, active_count = re.subn(active_pattern, add_audio_call, s, count=1)
+          if active_count != 1:
+              raise SystemExit("MainActivity playback clip selection mismatch")
+
+          destroy_pattern = r"(?s)(override fun onDestroy\\(\\) \\{.*?stopAllMotion\\(\\)\\n)"
+          s, destroy_count = re.subn(
+              destroy_pattern,
+              lambda m: m.group(1) + "        playbackAudio.release()\\n",
+              s,
+              count=1
+          )
+          if destroy_count != 1:
+              raise SystemExit("MainActivity onDestroy cleanup mismatch")
+          main.write_text(s)
+
+          audio = root / "PlaybackAudioController.kt"
+          audio.write_text(r'''package com.cupcake.scrubengine
+
+          import android.content.Context
+          import android.media.AudioAttributes
+          import android.media.MediaPlayer
+          import android.net.Uri
+          import android.os.SystemClock
+          import android.util.Log
+
+          /** Independent audio output for playback; scrubbing and frame stepping stay silent. */
+          internal class PlaybackAudioController(context: Context) {
+              private val appContext = context.applicationContext
+              private var player: MediaPlayer? = null
+              private var activeKey: String? = null
+              private var generation = 0
+              private var prepared = false
+              private var pendingSourceMs = 0L
+              private var lastSyncMs = 0L
+
+              fun play(key: String, uri: Uri, sourceMs: Long) {
+                  val target = sourceMs.coerceAtLeast(0L)
+                  if (activeKey != key || player == null) {
+                      open(key, uri, target)
+                      return
+                  }
+                  pendingSourceMs = target
+                  val current = player ?: return
+                  if (!prepared) return
+                  val now = SystemClock.elapsedRealtime()
+                  try {
+                      if (!current.isPlaying) {
+                          current.seekTo(target.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+                          current.start()
+                          lastSyncMs = now
+                      } else if (now - lastSyncMs >= 500L) {
+                          val drift = kotlin.math.abs(current.currentPosition.toLong() - target)
+                          if (drift > 180L) current.seekTo(target.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+                          lastSyncMs = now
+                      }
+                  } catch (e: IllegalStateException) {
+                      Log.w(TAG, "AUDIO_SYNC_FAILED key=$key", e)
+                  }
+              }
+
+              private fun open(key: String, uri: Uri, sourceMs: Long) {
+                  releasePlayer()
+                  val token = ++generation
+                  activeKey = key
+                  pendingSourceMs = sourceMs
+                  prepared = false
+                  try {
+                      val next = MediaPlayer()
+                      player = next
+                      next.setAudioAttributes(
+                          AudioAttributes.Builder()
+                              .setUsage(AudioAttributes.USAGE_MEDIA)
+                              .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                              .build()
+                      )
+                      next.setOnPreparedListener { ready ->
+                          if (token != generation || ready !== player) return@setOnPreparedListener
+                          prepared = true
+                          try {
+                              ready.seekTo(pendingSourceMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+                              ready.start()
+                              lastSyncMs = SystemClock.elapsedRealtime()
+                              Log.i(TAG, "AUDIO_READY key=$key sourceMs=$pendingSourceMs")
+                          } catch (e: IllegalStateException) {
+                              Log.w(TAG, "AUDIO_START_FAILED key=$key", e)
+                              releasePlayer()
+                          }
+                      }
+                      next.setOnErrorListener { failed, what, extra ->
+                          if (token == generation && failed === player) {
+                              Log.i(TAG, "AUDIO_UNAVAILABLE key=$key what=$what extra=$extra")
+                              releasePlayer()
+                          }
+                          true
+                      }
+                      next.setDataSource(appContext, uri)
+                      next.prepareAsync()
+                  } catch (e: Exception) {
+                      Log.i(TAG, "AUDIO_UNAVAILABLE key=$key reason=${e.message}")
+                      releasePlayer()
+                  }
+              }
+
+              fun pause() {
+                  try {
+                      if (prepared && player?.isPlaying == true) player?.pause()
+                  } catch (_: IllegalStateException) {}
+              }
+
+              fun release() {
+                  generation++
+                  releasePlayer()
+              }
+
+              private fun releasePlayer() {
+                  val old = player
+                  player = null
+                  activeKey = null
+                  prepared = false
+                  try {
+                      old?.setOnPreparedListener(null)
+                      old?.setOnErrorListener(null)
+                      old?.release()
+                  } catch (_: Exception) {}
+              }
+
+              private companion object {
+                  const val TAG = "CupcakePlaybackAudio"
+              }
+          }
+          ''')
+          print("Added playback audio with clip switching, source trim offsets and drift correction.")
           PY
-          exit 1
 
       - name: Validate imported application sources
         run: |
