@@ -217,51 +217,51 @@ jobs:
 
           old_forward = r"(?s)    int64_t pts = -1;\n    bool eos = false;\n    bool ok = eng->decodeNextFrame\(env, fastPlay, &pts, &eos\);\n    stats\[0\] = pts;\n    stats\[1\] = nowUs\(\) - t0;\n    stats\[3\] = eos \? 1 : 0;\n    stats\[8\] = \(jlong\)eng->frameCache.size\(\);\n    env->SetLongArrayRegion\(outStats, 0, 9, stats\);\n    return \(ok \|\| eos\) \? JNI_TRUE : JNI_FALSE;"
           new_forward = """    int64_t pts = -1;
-          bool eos = false;
-          bool ok = false;
-          int decodedFrames = 0;
-          if (fastPlay) {
-              const int64_t tickUs = nowUs();
-              const int64_t elapsedUs = eng->lastPlayWallUs > 0
-                  ? std::max<int64_t>(eng->frameDeltaUs, tickUs - eng->lastPlayWallUs)
-                  : eng->frameDeltaUs;
-              eng->lastPlayWallUs = tickUs;
-              const int64_t playTargetUs = eng->lastPtsUs >= 0
-                  ? eng->lastPtsUs + elapsedUs : -1;
-              while (decodedFrames < 12) {
-                  int64_t candidatePts = -1;
-                  bool frameEos = false;
-                  bool gotFrame = eng->decodeNextFrame(
-                      env, true, &candidatePts, &frameEos, true, -1, playTargetUs);
-                  if (!gotFrame) {
+              bool eos = false;
+              bool ok = false;
+              int decodedFrames = 0;
+              if (fastPlay) {
+                  const int64_t tickUs = nowUs();
+                  const int64_t elapsedUs = eng->lastPlayWallUs > 0
+                      ? std::max<int64_t>(eng->frameDeltaUs, tickUs - eng->lastPlayWallUs)
+                      : eng->frameDeltaUs;
+                  eng->lastPlayWallUs = tickUs;
+                  const int64_t playTargetUs = eng->lastPtsUs >= 0
+                      ? eng->lastPtsUs + elapsedUs : -1;
+                  while (decodedFrames < 12) {
+                      int64_t candidatePts = -1;
+                      bool frameEos = false;
+                      bool gotFrame = eng->decodeNextFrame(
+                          env, true, &candidatePts, &frameEos, true, -1, playTargetUs);
+                      if (!gotFrame) {
+                          eos = frameEos;
+                          if (eos) break;
+                          continue;
+                      }
+                      ++decodedFrames;
+                      pts = candidatePts;
                       eos = frameEos;
-                      if (eos) break;
-                      continue;
+                      if (playTargetUs < 0 || candidatePts + eng->frameDeltaUs / 2 >= playTargetUs) {
+                          ok = true;
+                          break;
+                      }
                   }
-                  ++decodedFrames;
-                  pts = candidatePts;
-                  eos = frameEos;
-                  if (playTargetUs < 0 || candidatePts + eng->frameDeltaUs / 2 >= playTargetUs) {
+                  if (!ok && pts >= 0) {
+                      eng->renderOesToScreen(env);
                       ok = true;
-                      break;
                   }
+              } else {
+                  eng->lastPlayWallUs = 0;
+                  ok = eng->decodeNextFrame(env, false, &pts, &eos);
+                  decodedFrames = ok ? 1 : 0;
               }
-              if (!ok && pts >= 0) {
-                  eng->renderOesToScreen(env);
-                  ok = true;
-              }
-          } else {
-              eng->lastPlayWallUs = 0;
-              ok = eng->decodeNextFrame(env, false, &pts, &eos);
-              decodedFrames = ok ? 1 : 0;
-          }
-          stats[0] = pts;
-          stats[1] = nowUs() - t0;
-          stats[3] = eos ? 1 : 0;
-          stats[4] = decodedFrames > 0 ? decodedFrames - 1 : 0;
-          stats[8] = (jlong)eng->frameCache.size();
-          env->SetLongArrayRegion(outStats, 0, 9, stats);
-          return (ok || eos) ? JNI_TRUE : JNI_FALSE;"""
+              stats[0] = pts;
+              stats[1] = nowUs() - t0;
+              stats[3] = eos ? 1 : 0;
+              stats[4] = decodedFrames > 0 ? decodedFrames - 1 : 0;
+              stats[8] = (jlong)eng->frameCache.size();
+              env->SetLongArrayRegion(outStats, 0, 9, stats);
+              return (ok || eos) ? JNI_TRUE : JNI_FALSE;"""
           new_forward = "\n".join(line[10:] if line.startswith("          ") else line for line in new_forward.split("\n"))
           s, forward_count = re.subn(old_forward, lambda m: new_forward, s, count=1)
           if forward_count != 1:
