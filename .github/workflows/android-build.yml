@@ -95,11 +95,10 @@ jobs:
           # The OES-to-FBO path is followed by a 2D texture pass, which
           # contributes the second GL-origin flip. The direct OES-to-screen
           # path has no such pass, so invert its quad once to match cached output.
-          before = '        drawQuad(progOes, GL_TEXTURE_EXTERNAL_OES, oesTexId, false);\n        eglSwapBuffers(eglDisplay, eglSurface);'
-          after = '        drawQuad(progOes, GL_TEXTURE_EXTERNAL_OES, oesTexId, true);\\n        eglSwapBuffers(eglDisplay, eglSurface);'
-          if s.count(before) != 1:
-              raise SystemExit("Live OES render orientation patch did not match exactly once.")
-          s = s.replace(before, after, 1)
+          target = 'drawQuad(progOes, GL_TEXTURE_EXTERNAL_OES, oesTexId, false);'
+          if s.count(target) != 2:
+              raise SystemExit(f"Expected exactly two OES draw calls, found {s.count(target)}.")
+          s = s.replace(target, 'drawQuad(progOes, GL_TEXTURE_EXTERNAL_OES, oesTexId, true);', 1)
           p.write_text(s)
           print("Applied SurfaceTexture transform and aligned direct OES preview with cached output.")
           PY
