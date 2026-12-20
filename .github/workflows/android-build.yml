@@ -29,7 +29,12 @@ jobs:
 
       - name: Locate Android SDK tools
         run: |
-          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | head -n 1)"
+          if [ -z "$SDKMANAGER" ]; then
+            echo "::error::Android sdkmanager was not found."
+            exit 1
+          fi
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
 
       - name: Set up Gradle
@@ -41,6 +46,21 @@ jobs:
         run: |
           sdkmanager --install "platforms;android-36" "build-tools;36.0.0" "ndk;26.1.10909125" "cmake;3.22.1"
 
+      - name: Restore clean project sources from repository archive
+        run: |
+          ARCHIVE="scrub-engine-source-clean.zip"
+          test -s "$ARCHIVE" || { echo "::error::Source archive is missing."; exit 1; }
+          mkdir -p /tmp/scrub-engine-source
+          unzip -q "$ARCHIVE" -d /tmp/scrub-engine-source
+          SOURCE_ROOT="$(find /tmp/scrub-engine-source -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+          test -n "$SOURCE_ROOT" || { echo "::error::Archive root was not found."; exit 1; }
+          test -s "$SOURCE_ROOT/app/src/main/java/com/cupcake/scrubengine/MainActivity.kt"
+          test -s "$SOURCE_ROOT/app/src/main/java/com/cupcake/scrubengine/NativeScrubEngine.kt"
+          rsync -a --exclude='.cxx/' --exclude='*.bak' "$SOURCE_ROOT/app/src/" app/src/
+          rm -f app/src/main/jniLibs/arm64-v8a/libcupcake_scrub_engine.so
+          echo "Restored source files:"
+          find app/src/main -type f | sort
+
       - name: Validate imported application sources
         run: |
           required_files=(
@@ -49,17 +69,15 @@ jobs:
             "app/src/main/cpp/scrub_engine.cpp"
             "app/src/main/res/layout/activity_main.xml"
           )
-          missing=0
           for file in "${required_files[@]}"; do
             if [ ! -s "$file" ]; then
               echo "::error file=$file::Required original project source is missing or empty."
-              missing=1
+              exit 1
             fi
           done
-          if [ "$missing" -ne 0 ]; then
-            echo "Source import is incomplete. Native compilation is intentionally blocked until the audited original files are added."
-            exit 1
-          fi
+          grep -q 'externalNativeBuild' app/build.gradle.kts
+          grep -q 'abiFilters.*arm64-v8a' app/build.gradle.kts
+          echo "Original Kotlin/C++ sources and native build configuration are present."
 
       - name: Build debug APK
         run: |
