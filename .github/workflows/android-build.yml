@@ -399,9 +399,10 @@ jobs:
           method = method.replace(old_native, new_native, 1)
           old_post = "            mainHandler.post { onResult(res) }\n"
           new_post = "            mainHandler.post {\n                val callbackWaitMs = (System.nanoTime() - postNs) / 1_000_000f\n                onResult(res.copy(\n                    workerQueueMs = workerQueueMs,\n                    nativeWallMs = nativeWallMs,\n                    mainCallbackWaitMs = callbackWaitMs\n                ))\n            }\n"
-          if method.count(old_post) != 1:
+          post_index = method.rfind(old_post)
+          if post_index < 0:
               raise SystemExit("Main callback timing anchor mismatch")
-          method = method.replace(old_post, new_post, 1)
+          method = method[:post_index] + new_post + method[post_index + len(old_post):]
           ns = ns[:method_start] + method + ns[method_end:]
           native.write_text(ns)
 
@@ -456,9 +457,8 @@ jobs:
           s = s.replace(report_anchor, report_block + report_anchor, 1)
           call_anchor = "                diagnostics.recordStep(\n"
           call_block = "                diagnostics.recordPipeline(\n                    queueMs = res.workerQueueMs,\n                    nativeWallMs = res.nativeWallMs,\n                    nativeReportedMs = res.decodeMs,\n                    callbackWaitMs = res.mainCallbackWaitMs\n                )\n\n"
-          if s.count(call_anchor) != 1:
-              raise SystemExit("Playback pipeline record call anchor mismatch")
-          s = s.replace(call_anchor, call_block + call_anchor, 1)
+          call_index = s.index(call_anchor, s.index("    private fun runNextPlayFrame()"))
+          s = s[:call_index] + call_block + s[call_index:]
           main.write_text(s)
           print("Added worker/native/main-callback playback pipeline metrics to the in-app diagnostic report.")
           PY
