@@ -833,14 +833,23 @@ jobs:
               raise SystemExit("Pause diagnostic report anchor mismatch")
           s = s.replace(report_anchor, report + report_anchor, 1)
 
-          # Record only an actual playing -> stopped transition (not repeated stop calls).
-          stop_pattern = r"(?m)^(\\s*)if \\(!isPlaying\\) return\\n\\s*isPlaying = false\\s*$"
-          def add_pause_record(match):
-              indent = match.group(1)
-              return indent + "if (!isPlaying) return\\n" + indent + "diagnostics.recordPlaybackPause(System.nanoTime())\\n" + indent + "isPlaying = false"
-          s, pause_count = re.subn(stop_pattern, add_pause_record, s, count=1)
-          if pause_count != 1:
-              raise SystemExit("Pause transition regex mismatch")
+          # Instrument the actual stopPlayback transition directly. Avoid a regex
+          # over escaped Kotlin newlines: that previously left pause events unrecorded.
+          stop_start = s.index("    private fun stopPlayback()")
+          stop_end = s.find("\\n    private fun ", stop_start + 1)
+          if stop_end < 0:
+              raise SystemExit("Could not isolate stopPlayback for pause instrumentation")
+          stop_method = s[stop_start:stop_end]
+          pause_guard = "if (!isPlaying) return"
+          pause_state = "isPlaying = false"
+          if stop_method.count(pause_guard) != 1 or stop_method.count(pause_state) != 1:
+              raise SystemExit("stopPlayback transition anchors mismatch")
+          stop_method = stop_method.replace(
+              pause_state,
+              "diagnostics.recordPlaybackPause(System.nanoTime())\\n                  " + pause_state,
+              1
+          )
+          s = s[:stop_start] + stop_method + s[stop_end:]
 
           # Instrument each actual false -> true assignment; the logger ignores
           # resume calls unless a matching pause session exists.
