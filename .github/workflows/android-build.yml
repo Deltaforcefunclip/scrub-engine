@@ -371,11 +371,10 @@ jobs:
                           current.seekTo(target.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
                           current.start()
                           lastSyncMs = now
-                      } else if (now - lastSyncMs >= 500L) {
-                          val drift = kotlin.math.abs(current.currentPosition.toLong() - target)
-                          if (drift > 180L) current.seekTo(target.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
-                          lastSyncMs = now
                       }
+                      // Keep audio running continuously. Re-seeking every 500 ms makes
+                      // MediaPlayer audibly stutter when video decode is late.
+
                   } catch (e: IllegalStateException) {
                       Log.w(TAG, "AUDIO_SYNC_FAILED key=" + key, e)
                   }
