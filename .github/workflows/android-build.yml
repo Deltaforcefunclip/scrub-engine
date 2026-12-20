@@ -430,6 +430,150 @@ jobs:
           print("Added rolling native codec, SurfaceTexture/GL render, and cache timing diagnostics.")
           PY
 
+          # Expose native stage timings through the app's normal diagnostic report.
+          # Atomic counters allow the UI to read a snapshot while the decode worker runs.
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          root = Path("app/src/main/java/com/cupcake/scrubengine")
+          cpp = Path("app/src/main/cpp/scrub_engine.cpp")
+          kt = root / "NativeScrubEngine.kt"
+          main = root / "MainActivity.kt"
+
+          s = cpp.read_text()
+          class_anchor = "    int64_t frameDeltaUs = 33333;\\n"
+          if s.count(class_anchor) != 1:
+              raise SystemExit("Native diagnostic class-field anchor mismatch")
+          fields = """    int64_t frameDeltaUs = 33333;
+              std::atomic<int64_t> playDiagFrames{0};
+              std::atomic<int64_t> playDiagInputUs{0};
+              std::atomic<int64_t> playDiagOutputUs{0};
+              std::atomic<int64_t> playDiagReleaseUs{0};
+              std::atomic<int64_t> playDiagRenderUs{0};
+              std::atomic<int64_t> playDiagCacheUs{0};
+          """
+          s = s.replace(class_anchor, fields, 1)
+
+          s, n = re.subn(
+              r"(?m)^\\s*static int diagFrames = 0;\\n\\s*static int64_t sumInputUs = 0, sumOutputUs = 0, sumReleaseUs = 0, sumRenderUs = 0, sumCacheUs = 0;\\n",
+              "",
+              s,
+              count=1
+          )
+          if n != 1:
+              raise SystemExit("Native diagnostic local accumulator anchor mismatch")
+
+          report_pattern = r"(?s)\\s*\\+\\+diagFrames;.*?sumInputUs = sumOutputUs = sumReleaseUs = sumRenderUs = sumCacheUs = 0;\\n"
+          report = """                    playDiagFrames.fetch_add(1, std::memory_order_relaxed);
+                              playDiagInputUs.fetch_add(inputWaitUs, std::memory_order_relaxed);
+                              playDiagOutputUs.fetch_add(outputWaitUs, std::memory_order_relaxed);
+                              playDiagReleaseUs.fetch_add(releaseUs, std::memory_order_relaxed);
+                              playDiagRenderUs.fetch_add(renderUs, std::memory_order_relaxed);
+                              playDiagCacheUs.fetch_add(cacheUs, std::memory_order_relaxed);
+          """
+          s, n = re.subn(report_pattern, "\\n" + report, s, count=1)
+          if n != 1:
+              raise SystemExit("Native diagnostic accumulator update block mismatch")
+
+          jni_anchor = "JNIEXPORT void JNICALL\\nJava_com_cupcake_scrubengine_NativeScrubEngine_nativeCloseClip"
+          if s.count(jni_anchor) != 1:
+              raise SystemExit("Native diagnostic JNI insertion anchor mismatch")
+          jni = """JNIEXPORT jlongArray JNICALL
+          Java_com_cupcake_scrubengine_NativeScrubEngine_nativeGetPlaybackStageStats(
+              JNIEnv* env, jobject, jlong handle) {
+              auto* eng = reinterpret_cast<NativeScrubEngine*>(handle);
+              jlong values[6] = {0, 0, 0, 0, 0, 0};
+              if (eng) {
+                  values[0] = eng->playDiagFrames.load(std::memory_order_relaxed);
+                  values[1] = eng->playDiagInputUs.load(std::memory_order_relaxed);
+                  values[2] = eng->playDiagOutputUs.load(std::memory_order_relaxed);
+                  values[3] = eng->playDiagReleaseUs.load(std::memory_order_relaxed);
+                  values[4] = eng->playDiagRenderUs.load(std::memory_order_relaxed);
+                  values[5] = eng->playDiagCacheUs.load(std::memory_order_relaxed);
+              }
+              jlongArray result = env->NewLongArray(6);
+              if (result) env->SetLongArrayRegion(result, 0, 6, values);
+              return result;
+          }
+
+          """
+          s = s.replace(jni_anchor, jni + jni_anchor, 1)
+          cpp.write_text(s)
+
+          k = kt.read_text()
+          native_anchor = "    private external fun nativeDestroy(handle: Long)\\n"
+          if k.count(native_anchor) != 1:
+              raise SystemExit("Kotlin native diagnostic declaration anchor mismatch")
+          k = k.replace(native_anchor, native_anchor + "    private external fun nativeGetPlaybackStageStats(handle: Long): LongArray\\n", 1)
+          method_anchor = "    @Suppress(\\"unused\\")\\n    private fun createDecoderSurfaceTexture"
+          if k.count(method_anchor) != 1:
+              raise SystemExit("Kotlin native diagnostic method insertion anchor mismatch")
+          method = """    fun playbackStageDiagnostics(): String {
+                  val handle = synchronized(handleLock) { liveHandle }
+                  if (handle == 0L) return "PLAY_STAGE: engine belum aktif"
+                  return try {
+                      val values = nativeGetPlaybackStageStats(handle)
+                      if (values.size < 6 || values[0] <= 0L) {
+                          "PLAY_STAGE: belum ada sampel playback"
+                      } else {
+                          val count = values[0].toDouble()
+                          fun avg(index: Int) = values[index] / count / 1000.0
+                          "PLAY_STAGE n=${values[0]} avgInput=%.2fms avgOutput=%.2fms avgRelease=%.2fms avgRender=%.2fms avgCache=%.2fms".format(
+                              java.util.Locale.US,
+                              avg(1), avg(2), avg(3), avg(4), avg(5)
+                          )
+                      }
+                  } catch (t: Throwable) {
+                      "PLAY_STAGE: gagal membaca statistik (${t.javaClass.simpleName})"
+                  }
+              }
+
+          """
+          k = k.replace(method_anchor, method + method_anchor, 1)
+          kt.write_text(k)
+
+          m = main.read_text()
+          dialog_anchor = "    private fun showDiagnosticDialog(fromExport: Boolean) {"
+          if m.count(dialog_anchor) != 1:
+              raise SystemExit("MainActivity diagnostic helper insertion anchor mismatch")
+          helper = """    private fun buildFullDiagnosticReport(): String {
+                  val base = diagnostics.buildReport(
+                      clips = clips,
+                      overlays = overlays,
+                      forcedMode = forcedMode,
+                      splitCount = splitCount,
+                      playheadMs = playheadMs,
+                      totalDurationMs = totalDurationMs()
+                  )
+                  val nativeStats = engine?.playbackStageDiagnostics()
+                      ?: "PLAY_STAGE: engine belum tersedia"
+                  return base + "\\n[DIAGNOSTIK NATIVE PLAYBACK]\\n" + nativeStats + "\\n"
+              }
+
+          """
+          m = m.replace(dialog_anchor, helper + dialog_anchor, 1)
+          old = """        val report = diagnostics.buildReport(
+                      clips = clips,
+                      overlays = overlays,
+                      forcedMode = forcedMode,
+                      splitCount = splitCount,
+                      playheadMs = playheadMs,
+                      totalDurationMs = totalDurationMs()
+                  )"""
+          if m.count(old) != 1:
+              raise SystemExit("MainActivity initial diagnostic report block mismatch")
+          m = m.replace(old, "        val report = buildFullDiagnosticReport()", 1)
+          old_reset = """                reportView.text = diagnostics.buildReport(
+                              clips, overlays, forcedMode, splitCount, playheadMs, totalDurationMs()
+                          )"""
+          if m.count(old_reset) != 1:
+              raise SystemExit("MainActivity reset diagnostic report block mismatch")
+          m = m.replace(old_reset, "                reportView.text = buildFullDiagnosticReport()", 1)
+          main.write_text(m)
+          print("Native PLAY_STAGE averages are now included in the in-app diagnostic report.")
+          PY
+
           # The source archive is authoritative for app code, but keep required native
           # platform libraries linked even if its historical CMakeLists is older.
           printf '\ntarget_link_libraries(cupcake_scrub_engine EGL GLESv2)\n' >> app/src/main/cpp/CMakeLists.txt
