@@ -834,10 +834,13 @@ jobs:
           s = s.replace(report_anchor, report + report_anchor, 1)
 
           # Record only an actual playing -> stopped transition (not repeated stop calls).
-          stop_anchor = "                  if (!isPlaying) return\n                  isPlaying = false\n"
-          if s.count(stop_anchor) != 1:
-              raise SystemExit("Pause transition anchor mismatch")
-          s = s.replace(stop_anchor, "                  if (!isPlaying) return\n                  diagnostics.recordPlaybackPause(System.nanoTime())\n                  isPlaying = false\n", 1)
+          stop_pattern = r"(?m)^(\\s*)if \\(!isPlaying\\) return\\n\\s*isPlaying = false\\s*$"
+          def add_pause_record(match):
+              indent = match.group(1)
+              return indent + "if (!isPlaying) return\\n" + indent + "diagnostics.recordPlaybackPause(System.nanoTime())\\n" + indent + "isPlaying = false"
+          s, pause_count = re.subn(stop_pattern, add_pause_record, s, count=1)
+          if pause_count != 1:
+              raise SystemExit("Pause transition regex mismatch")
 
           # Instrument each actual false -> true assignment; the logger ignores
           # resume calls unless a matching pause session exists.
