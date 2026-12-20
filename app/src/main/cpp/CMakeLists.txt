@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.22.1)
+project(cupcake_scrub_engine LANGUAGES C CXX)
+add_library(cupcake_scrub_engine SHARED scrub_engine.cpp)
+target_compile_features(cupcake_scrub_engine PRIVATE cxx_std_17)
+target_compile_options(cupcake_scrub_engine PRIVATE -O2 -Wall -Wextra)
+target_link_libraries(cupcake_scrub_engine PRIVATE mediandk android log)
