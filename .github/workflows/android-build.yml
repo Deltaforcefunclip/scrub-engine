@@ -266,6 +266,16 @@ jobs:
           s, forward_count = re.subn(old_forward, lambda m: new_forward, s, count=1)
           if forward_count != 1:
               raise SystemExit("playback forward block regex mismatch")
+          # During playback catch-up, do not queue stale decoded frames into
+          # SurfaceTexture. Only the frame at/after the wall-clock target should
+          # reach the GPU; reverse GOP refill keeps its existing OES/cache path.
+          old_render = "                bool render = info.size > 0;\\n"
+          new_render = "                bool render = info.size > 0 && (presentAtOrAfterUs < 0 || info.presentationTimeUs + frameDeltaUs / 2 >= presentAtOrAfterUs);\\n"
+          if s.count(old_render) != 1:
+              raise SystemExit("Playback stale-frame release anchor mismatch")
+          s = s.replace(old_render, new_render, 1)
+          p.write_text(s)
+          print("Playback catch-up now releases stale decoder outputs without rendering them to SurfaceTexture.")
           p.write_text(s)
           print("Applied wall-clock playback catch-up with bounded 12-frame dropping.")
           PY
