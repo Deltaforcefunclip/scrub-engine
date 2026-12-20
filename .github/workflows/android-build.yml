@@ -428,10 +428,11 @@ jobs:
           if s.count(logger_anchor) != 1:
               raise SystemExit("DiagnosticLogger pipeline insertion anchor mismatch")
           s = s.replace(logger_anchor, pipeline_class + logger_anchor, 1)
-          reset_anchor = "        fun reset() {\\n            synchronized(lock) { events.clear() }\\n        }\\n"
+          reset_anchor = "        fun reset() {" + chr(10) + "            synchronized(lock) { events.clear() }" + chr(10) + "        }" + chr(10)
           if s.count(reset_anchor) != 1:
               raise SystemExit("Diagnostic reset anchor mismatch")
-          s = s.replace(reset_anchor, "        fun reset() {\\n            synchronized(lock) { events.clear() }\\n            synchronized(pipelineEvents) { pipelineEvents.clear() }\\n        }\\n", 1)
+          reset_replacement = "        fun reset() {" + chr(10) + "            synchronized(lock) { events.clear() }" + chr(10) + "            synchronized(pipelineEvents) { pipelineEvents.clear() }" + chr(10) + "        }" + chr(10)
+          s = s.replace(reset_anchor, reset_replacement, 1)
           snap_anchor = "            val snap = synchronized(lock) { events.toList() }\n"
           if s.count(snap_anchor) != 1:
               raise SystemExit("Diagnostic report snapshot anchor mismatch")
