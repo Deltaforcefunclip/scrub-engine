@@ -269,6 +269,21 @@ jobs:
           p.write_text(s)
           print("Applied wall-clock playback catch-up with bounded 12-frame dropping.")
           PY
+          # Shorten the decoder output poll: the playback catch-up loop can
+          # consume several frames per UI tick, so an 8ms wait per decoded
+          # frame compounds into visible 30-60ms playback latency.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("app/src/main/cpp/scrub_engine.cpp")
+          s = p.read_text()
+          old = "AMediaCodec_dequeueOutputBuffer(codec, &info, 8000)"
+          new = "AMediaCodec_dequeueOutputBuffer(codec, &info, 1000)"
+          if s.count(old) != 1:
+              raise SystemExit("Decoder output timeout anchor mismatch")
+          s = s.replace(old, new, 1)
+          p.write_text(s)
+          print("Reduced decoder output dequeue wait from 8ms to 1ms.")
+          PY
           # The source archive is authoritative for app code, but keep required native
           # platform libraries linked even if its historical CMakeLists is older.
           printf '\ntarget_link_libraries(cupcake_scrub_engine EGL GLESv2)\n' >> app/src/main/cpp/CMakeLists.txt
