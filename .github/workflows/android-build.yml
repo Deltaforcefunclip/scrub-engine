@@ -297,26 +297,29 @@ jobs:
 
           stop_pattern = r"(?s)    private fun stopPlayback\(\) \{.*?\n    \}"
           stop_replacement = """    private fun stopPlayback() {
-                  if (!isPlaying) {
-                      playbackAudio.pause()
-                      return
-                  }
+                  playbackAudio.pause()
+                  if (!isPlaying) return
                   isPlaying = false
                   handler.removeCallbacks(playRunnable)
-                  playbackAudio.pause()
                   btnPlay.setIconType(IconView.Type.PLAY)
               }"""
           s, stop_count = re.subn(stop_pattern, lambda _: stop_replacement, s, count=1)
           if stop_count != 1:
               raise SystemExit("MainActivity stopPlayback method mismatch")
 
+          play_start = s.index("    private fun runNextPlayFrame()")
+          play_end = s.find("\n    private fun ", play_start + 1)
+          if play_end < 0:
+              raise SystemExit("Could not isolate runNextPlayFrame")
+          play_method = s[play_start:play_end]
           active_pattern = r"(?m)^(\s*)val activePl = pl\n"
           def add_audio_call(match):
               indent = match.group(1)
               return f"{indent}val activePl = pl\n{indent}playbackAudio.play(activePl.clip.sourceKey, activePl.clip.uri, fallbackSourceMs)\n"
-          s, active_count = re.subn(active_pattern, add_audio_call, s, count=1)
+          play_method, active_count = re.subn(active_pattern, add_audio_call, play_method, count=1)
           if active_count != 1:
-              raise SystemExit("MainActivity playback clip selection mismatch")
+              raise SystemExit("Playback-only clip selection anchor mismatch")
+          s = s[:play_start] + play_method + s[play_end:]
 
           destroy_pattern = r"(?s)(override fun onDestroy\(\) \{.*?stopAllMotion\(\)\n)"
           s, destroy_count = re.subn(
