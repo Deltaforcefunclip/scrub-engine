@@ -59,6 +59,42 @@ jobs:
           test -s "$SOURCE_ROOT/app/src/main/java/com/cupcake/scrubengine/NativeScrubEngine.kt"
           rsync -a --exclude='.cxx/' --exclude='*.bak' "$SOURCE_ROOT/app/src/" app/src/
           rm -f app/src/main/jniLibs/arm64-v8a/libcupcake_scrub_engine.so
+
+          # Apply the canonical SurfaceTexture transform to every OES render path.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("app/src/main/cpp/scrub_engine.cpp")
+          s = p.read_text()
+          replacements = [
+              (
+                  'uniform samplerExternalOES uTex;\nvoid main() {\n    gl_FragColor = texture2D(uTex, vTex);',
+                  'uniform samplerExternalOES uTex;\nuniform mat4 uTexMatrix;\nvoid main() {\n    vec2 sampleCoord = (uTexMatrix * vec4(vTex, 0.0, 1.0)).xy;\n    gl_FragColor = texture2D(uTex, sampleCoord);'
+              ),
+              (
+                  '    jmethodID midUpdateTexImage = nullptr;\n',
+                  '    jmethodID midUpdateTexImage = nullptr;\n    jmethodID midGetTransformMatrix = nullptr;\n    GLfloat surfaceTexMatrix[16] = {\n        1.f,0.f,0.f,0.f, 0.f,1.f,0.f,0.f,\n        0.f,0.f,1.f,0.f, 0.f,0.f,0.f,1.f\n    };\n'
+              ),
+              (
+                  '        midUpdateTexImage = env->GetMethodID(stCls, "updateTexImage", "()V");\n',
+                  '        midUpdateTexImage = env->GetMethodID(stCls, "updateTexImage", "()V");\n        midGetTransformMatrix = env->GetMethodID(stCls, "getTransformMatrix", "([F)V");\n'
+              ),
+              (
+                  '    void renderOesToScreen(JNIEnv* env) {\n        if (!surfaceTextureObj || !midUpdateTexImage) return;\n        env->CallVoidMethod(surfaceTextureObj, midUpdateTexImage);\n',
+                  '    void updateSurfaceTextureMatrix(JNIEnv* env) {\n        if (!surfaceTextureObj || !midGetTransformMatrix) return;\n        jfloatArray matrix = env->NewFloatArray(16);\n        if (!matrix) return;\n        env->CallVoidMethod(surfaceTextureObj, midGetTransformMatrix, matrix);\n        jfloat* values = env->GetFloatArrayElements(matrix, nullptr);\n        if (values) {\n            std::memcpy(surfaceTexMatrix, values, sizeof(surfaceTexMatrix));\n            env->ReleaseFloatArrayElements(matrix, values, JNI_ABORT);\n        }\n        env->DeleteLocalRef(matrix);\n    }\n\n    void renderOesToScreen(JNIEnv* env) {\n        if (!surfaceTextureObj || !midUpdateTexImage) return;\n        env->CallVoidMethod(surfaceTextureObj, midUpdateTexImage);\n        updateSurfaceTextureMatrix(env);\n'
+              ),
+              (
+                  '        glEnableVertexAttribArray(aPos);\n        glEnableVertexAttribArray(aTex);\n',
+                  '        if (program == progOes) {\n            static GLint matrixLoc = -2;\n            if (matrixLoc == -2) matrixLoc = glGetUniformLocation(program, "uTexMatrix");\n            if (matrixLoc >= 0) glUniformMatrix4fv(matrixLoc, 1, GL_FALSE, surfaceTexMatrix);\n        }\n        glEnableVertexAttribArray(aPos);\n        glEnableVertexAttribArray(aTex);\n'
+              )
+          ]
+          for before, after in replacements:
+              count = s.count(before)
+              if count != 1:
+                  raise SystemExit(f"Patch mismatch ({count} matches): {before[:90]!r}")
+              s = s.replace(before, after, 1)
+          p.write_text(s)
+          print("Applied SurfaceTexture transform matrix to OES screen and FBO rendering.")
+          PY
           # The source archive is authoritative for app code, but keep required native
           # platform libraries linked even if its historical CMakeLists is older.
           printf '\ntarget_link_libraries(cupcake_scrub_engine EGL GLESv2)\n' >> app/src/main/cpp/CMakeLists.txt
