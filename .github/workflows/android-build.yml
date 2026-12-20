@@ -95,7 +95,7 @@ jobs:
           # The OES-to-FBO path is followed by a 2D texture pass, which
           # contributes the second GL-origin flip. The direct OES-to-screen
           # path has no such pass, so invert its quad once to match cached output.
-          before = '        drawQuad(progOes, GL_TEXTURE_EXTERNAL_OES, oesTexId, false);\\n        eglSwapBuffers(eglDisplay, eglSurface);'
+          before = '        drawQuad(progOes, GL_TEXTURE_EXTERNAL_OES, oesTexId, false);\n        eglSwapBuffers(eglDisplay, eglSurface);'
           after = '        drawQuad(progOes, GL_TEXTURE_EXTERNAL_OES, oesTexId, true);\\n        eglSwapBuffers(eglDisplay, eglSurface);'
           if s.count(before) != 1:
               raise SystemExit("Live OES render orientation patch did not match exactly once.")
