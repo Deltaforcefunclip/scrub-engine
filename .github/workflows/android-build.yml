@@ -52,7 +52,6 @@ jobs:
           test -s "$ARCHIVE" || { echo "::error::Source archive is missing."; exit 1; }
           mkdir -p /tmp/scrub-engine-source
           unzip -q "$ARCHIVE" -d /tmp/scrub-engine-source
-          # The uploaded ZIP preserves restrictive phone-side file modes; make the extracted tree readable.
           chmod -R u+rwX /tmp/scrub-engine-source
           SOURCE_ROOT="$(find /tmp/scrub-engine-source -mindepth 1 -maxdepth 1 -type d | head -n 1)"
           test -n "$SOURCE_ROOT" || { echo "::error::Archive root was not found."; exit 1; }
@@ -60,6 +59,11 @@ jobs:
           test -s "$SOURCE_ROOT/app/src/main/java/com/cupcake/scrubengine/NativeScrubEngine.kt"
           rsync -a --exclude='.cxx/' --exclude='*.bak' "$SOURCE_ROOT/app/src/" app/src/
           rm -f app/src/main/jniLibs/arm64-v8a/libcupcake_scrub_engine.so
+          # The source archive is authoritative for app code, but keep required native
+          # platform libraries linked even if its historical CMakeLists is older.
+          printf '\ntarget_link_libraries(cupcake_scrub_engine PRIVATE EGL GLESv2)\n' >> app/src/main/cpp/CMakeLists.txt
+          echo "Effective native CMake configuration:"
+          cat app/src/main/cpp/CMakeLists.txt
           echo "Restored source files:"
           find app/src/main -type f | sort
 
@@ -79,6 +83,7 @@ jobs:
           done
           grep -q 'externalNativeBuild' app/build.gradle.kts
           grep -q 'abiFilters.*arm64-v8a' app/build.gradle.kts
+          grep -q 'EGL GLESv2' app/src/main/cpp/CMakeLists.txt
           echo "Original Kotlin/C++ sources and native build configuration are present."
 
       - name: Build debug APK
