@@ -751,6 +751,121 @@ jobs:
           print("Limited timeline/timecode/overlay updates to 30Hz during playback.")
           PY
 
+      - name: Add playback pause and resume diagnostics
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          main = Path("app/src/main/java/com/cupcake/scrubengine/MainActivity.kt")
+          s = main.read_text()
+
+          # Keep pause sessions bounded and measure exclusively with monotonic time.
+          events_anchor = "        private val pipelineEvents = ArrayList<PipelineEvent>(400)\n"
+          pause_code = """        private data class PauseEvent(
+                      val pauseNs: Long,
+                      var resumeNs: Long = 0L,
+                      var firstFrameNs: Long = 0L
+                  )
+
+                  private val pauseEvents = ArrayList<PauseEvent>(100)
+                  private var activePause: PauseEvent? = null
+
+                  fun recordPlaybackPause(nowNs: Long) {
+                      synchronized(pauseEvents) {
+                          if (activePause != null) return
+                          val event = PauseEvent(nowNs)
+                          activePause = event
+                          if (pauseEvents.size >= 100) pauseEvents.removeAt(0)
+                          pauseEvents.add(event)
+                      }
+                  }
+
+                  fun recordPlaybackResume(nowNs: Long) {
+                      synchronized(pauseEvents) {
+                          val event = activePause ?: return
+                          if (event.resumeNs == 0L) event.resumeNs = nowNs
+                      }
+                  }
+
+                  fun recordPlaybackFrame(nowNs: Long) {
+                      synchronized(pauseEvents) {
+                          val event = activePause ?: return
+                          if (event.resumeNs > 0L && event.firstFrameNs == 0L) {
+                              event.firstFrameNs = nowNs
+                              activePause = null
+                          }
+                      }
+                  }
+
+          """
+          if s.count(events_anchor) != 1:
+              raise SystemExit("Pause diagnostic field anchor mismatch")
+          s = s.replace(events_anchor, events_anchor + pause_code, 1)
+
+          reset_anchor = "            synchronized(pipelineEvents) { pipelineEvents.clear() }\n"
+          if s.count(reset_anchor) != 1:
+              raise SystemExit("Pause diagnostic reset anchor mismatch")
+          s = s.replace(reset_anchor, reset_anchor + "            synchronized(pauseEvents) { pauseEvents.clear(); activePause = null }\n", 1)
+
+          snap_anchor = "            val pipelineSnap = synchronized(pipelineEvents) { pipelineEvents.toList() }\n"
+          if s.count(snap_anchor) != 1:
+              raise SystemExit("Pause diagnostic snapshot anchor mismatch")
+          s = s.replace(snap_anchor, snap_anchor + "            val pauseSnap = synchronized(pauseEvents) { pauseEvents.toList() }\n", 1)
+
+          report_anchor = '            sb.appendLine("[STATISTIK PERFORMA]")\n'
+          report = """            sb.appendLine("[PLAYBACK PAUSE / RESUME]")
+                      if (pauseSnap.isEmpty()) {
+                          sb.appendLine("  Belum ada sesi pause/resume yang tercatat.")
+                      } else {
+                          pauseSnap.forEachIndexed { index, event ->
+                              val pauseMs = if (event.resumeNs > 0L) (event.resumeNs - event.pauseNs) / 1_000_000.0 else -1.0
+                              val firstFrameMs = if (event.firstFrameNs > 0L && event.resumeNs > 0L) (event.firstFrameNs - event.resumeNs) / 1_000_000.0 else -1.0
+                              sb.appendLine("  Sesi ${index + 1}: pauseDuration=${if (pauseMs >= 0) "%.1fms".format(pauseMs) else "belum resume"} firstFrameAfterResume=${if (firstFrameMs >= 0) "%.1fms".format(firstFrameMs) else "belum ada frame"}")
+                          }
+                          sb.appendLine("  Decoder state saat pause: tidak diekspos oleh native engine.")
+                          sb.appendLine("  Cache snapshot pause/resume: tidak diekspos; tidak dilakukan polling decoder/cache.")
+                      }
+                      sb.appendLine()
+
+          """
+          if s.count(report_anchor) != 1:
+              raise SystemExit("Pause diagnostic report anchor mismatch")
+          s = s.replace(report_anchor, report + report_anchor, 1)
+
+          # Record only an actual playing -> stopped transition (not repeated stop calls).
+          stop_anchor = "                  if (!isPlaying) return\n                  isPlaying = false\n"
+          if s.count(stop_anchor) != 1:
+              raise SystemExit("Pause transition anchor mismatch")
+          s = s.replace(stop_anchor, "                  if (!isPlaying) return\n                  diagnostics.recordPlaybackPause(System.nanoTime())\n                  isPlaying = false\n", 1)
+
+          # Instrument each actual false -> true assignment; the logger ignores
+          # resume calls unless a matching pause session exists.
+          s, resume_count = re.subn(
+              r"(?m)^(\s*)isPlaying = true\s*$",
+              lambda m: m.group(1) + "diagnostics.recordPlaybackResume(System.nanoTime())\n" + m.group(0),
+              s
+          )
+          if resume_count < 1:
+              raise SystemExit("No isPlaying=true transition found for resume instrumentation")
+
+          # The first valid decoded source timestamp after resume marks the
+          # first frame returned to the UI, without extra decoder/cache calls.
+          start = s.index("    private fun runNextPlayFrame()")
+          end = s.find("\n    private fun ", start + 1)
+          if end < 0:
+              raise SystemExit("Could not isolate runNextPlayFrame for first-frame timing")
+          method = s[start:end]
+          frame_anchor = "                if (outSourceMs >= 0L) {\n"
+          if method.count(frame_anchor) != 1:
+              raise SystemExit("Valid playback frame anchor mismatch")
+          method = method.replace(frame_anchor, frame_anchor + "                    diagnostics.recordPlaybackFrame(System.nanoTime())\n", 1)
+          s = s[:start] + method + s[end:]
+
+          main.write_text(s)
+          print(f"Added pause/resume timing, first valid frame latency, and explicit unavailable decoder/cache snapshots; resume sites={resume_count}.")
+          PY
+
       - name: Build debug APK
         run: |
           gradle --no-daemon --stacktrace assembleDebug
