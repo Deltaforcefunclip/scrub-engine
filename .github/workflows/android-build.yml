@@ -366,6 +366,103 @@ jobs:
           # playback source intact; diagnostic bridge will be reintroduced with a dedicated
           # source-level patch after the next successful baseline build.
 
+          # Add low-overhead Kotlin-side playback stage metrics to the in-app report.
+          # This isolates worker queue delay, JNI/native call wall time, and main callback delay.
+          python3 - <<'PY'
+          from pathlib import Path
+
+          root = Path("app/src/main/java/com/cupcake/scrubengine")
+          models = root / "CupcakeScrubModels.kt"
+          ms = models.read_text()
+          anchor = "    val clipSwitchMs: Float = 0f\n)"
+          if ms.count(anchor) != 1:
+              raise SystemExit("FrameStepResult diagnostic fields anchor mismatch")
+          ms = ms.replace(anchor, "    val clipSwitchMs: Float = 0f,\n    val workerQueueMs: Float = 0f,\n    val nativeWallMs: Float = 0f,\n    val mainCallbackWaitMs: Float = 0f\n)", 1)
+          models.write_text(ms)
+
+          native = root / "NativeScrubEngine.kt"
+          ns = native.read_text()
+          method_start = ns.index("    override fun stepFrameInClip(")
+          method_end = ns.find("\n    override fun closeClip()", method_start)
+          if method_end < 0:
+              raise SystemExit("Could not isolate stepFrameInClip for instrumentation")
+          method = ns[method_start:method_end]
+          old_start = "        val appContext = context.applicationContext\n        worker.execute {\n"
+          new_start = "        val appContext = context.applicationContext\n        val requestNs = System.nanoTime()\n        worker.execute {\n            val workerStartNs = System.nanoTime()\n"
+          if method.count(old_start) != 1:
+              raise SystemExit("Worker queue timing anchor mismatch")
+          method = method.replace(old_start, new_start, 1)
+          old_native = "            val ok = nativeStepFrame(h, direction, stepStatsBuffer)\n"
+          new_native = "            val nativeStartNs = System.nanoTime()\n            val ok = nativeStepFrame(h, direction, stepStatsBuffer)\n            val nativeWallMs = (System.nanoTime() - nativeStartNs) / 1_000_000f\n            val workerQueueMs = (workerStartNs - requestNs) / 1_000_000f\n            val postNs = System.nanoTime()\n"
+          if method.count(old_native) != 1:
+              raise SystemExit("Native timing anchor mismatch")
+          method = method.replace(old_native, new_native, 1)
+          old_post = "            mainHandler.post { onResult(res) }\n"
+          new_post = "            mainHandler.post {\n                val callbackWaitMs = (System.nanoTime() - postNs) / 1_000_000f\n                onResult(res.copy(\n                    workerQueueMs = workerQueueMs,\n                    nativeWallMs = nativeWallMs,\n                    mainCallbackWaitMs = callbackWaitMs\n                ))\n            }\n"
+          if method.count(old_post) != 1:
+              raise SystemExit("Main callback timing anchor mismatch")
+          method = method.replace(old_post, new_post, 1)
+          ns = ns[:method_start] + method + ns[method_end:]
+          native.write_text(ns)
+
+          main = root / "MainActivity.kt"
+          s = main.read_text()
+          logger_anchor = "        private val lock = Any()\n"
+          pipeline_class = """        private data class PipelineEvent(
+                      val queueMs: Float,
+                      val nativeWallMs: Float,
+                      val nativeReportedMs: Float,
+                      val callbackWaitMs: Float
+                  )
+
+                  private val pipelineEvents = ArrayList<PipelineEvent>(400)
+                  fun recordPipeline(queueMs: Float, nativeWallMs: Float, nativeReportedMs: Float, callbackWaitMs: Float) {
+                      synchronized(pipelineEvents) {
+                          if (pipelineEvents.size >= 400) pipelineEvents.removeAt(0)
+                          pipelineEvents.add(PipelineEvent(queueMs, nativeWallMs, nativeReportedMs, callbackWaitMs))
+                      }
+                  }
+
+          """
+          if s.count(logger_anchor) != 1:
+              raise SystemExit("DiagnosticLogger pipeline insertion anchor mismatch")
+          s = s.replace(logger_anchor, pipeline_class + logger_anchor, 1)
+          snap_anchor = "            val snap = synchronized(lock) { events.toList() }\n"
+          if s.count(snap_anchor) != 1:
+              raise SystemExit("Diagnostic report snapshot anchor mismatch")
+          s = s.replace(snap_anchor, snap_anchor + "            val pipelineSnap = synchronized(pipelineEvents) { pipelineEvents.toList() }\n", 1)
+          report_anchor = '            sb.appendLine("[STATISTIK PERFORMA]")\n'
+          report_block = """            sb.appendLine("[PLAYBACK PIPELINE STAGES]")
+                      if (pipelineSnap.isEmpty()) {
+                          sb.appendLine("  Belum ada data pipeline playback.")
+                      } else {
+                          fun stage(label: String, values: List<Float>) {
+                              val sorted = values.sorted()
+                              val avg = sorted.average()
+                              val p95 = sorted[((sorted.size - 1) * 0.95).roundToInt().coerceIn(0, sorted.lastIndex)]
+                              sb.appendLine("  %-20s avg=%5.1fms p95=%5.1fms max=%5.1fms".format(label, avg, p95, sorted.last()))
+                          }
+                          stage("Worker queue", pipelineSnap.map { it.queueMs })
+                          stage("Native call wall", pipelineSnap.map { it.nativeWallMs })
+                          stage("Native reported", pipelineSnap.map { it.nativeReportedMs })
+                          stage("Main callback wait", pipelineSnap.map { it.callbackWaitMs })
+                          sb.appendLine("  Sampel: ${pipelineSnap.size} frame")
+                      }
+                      sb.appendLine()
+
+          """
+          if s.count(report_anchor) != 1:
+              raise SystemExit("Playback pipeline report insertion anchor mismatch")
+          s = s.replace(report_anchor, report_block + report_anchor, 1)
+          call_anchor = "                diagnostics.recordStep(\n"
+          call_block = "                diagnostics.recordPipeline(\n                    queueMs = res.workerQueueMs,\n                    nativeWallMs = res.nativeWallMs,\n                    nativeReportedMs = res.decodeMs,\n                    callbackWaitMs = res.mainCallbackWaitMs\n                )\n\n"
+          if s.count(call_anchor) != 1:
+              raise SystemExit("Playback pipeline record call anchor mismatch")
+          s = s.replace(call_anchor, call_block + call_anchor, 1)
+          main.write_text(s)
+          print("Added worker/native/main-callback playback pipeline metrics to the in-app diagnostic report.")
+          PY
+
           # The source archive is authoritative for app code, but keep required native
           # platform libraries linked even if its historical CMakeLists is older.
           printf '\ntarget_link_libraries(cupcake_scrub_engine EGL GLESv2)\n' >> app/src/main/cpp/CMakeLists.txt
