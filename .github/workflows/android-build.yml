@@ -277,6 +277,186 @@ jobs:
           echo "Restored source files:"
           find app/src/main -type f | sort
 
+      - name: Add synchronized playback audio
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          root = Path("app/src/main/java/com/cupcake/scrubengine")
+          main = root / "MainActivity.kt"
+          s = main.read_text()
+
+          import_anchor = "import android.media.MediaMetadataRetriever\\n"
+          if s.count(import_anchor) != 1:
+              raise SystemExit("MainActivity media import anchor mismatch")
+          s = s.replace(import_anchor, import_anchor + "import android.media.MediaPlayer\\nimport android.media.AudioAttributes\\n", 1)
+
+          field_anchor = "    private var engine: NativeScrubEngine? = null\\n"
+          if s.count(field_anchor) != 1:
+              raise SystemExit("MainActivity engine field anchor mismatch")
+          s = s.replace(field_anchor, field_anchor + "    private val playbackAudio by lazy { PlaybackAudioController(applicationContext) }\\n", 1)
+
+          stop_old = """    private fun stopPlayback() {
+                  if (!isPlaying) return
+                  isPlaying = false
+                  handler.removeCallbacks(playRunnable)
+                  btnPlay.setIconType(IconView.Type.PLAY)
+              }"""
+          stop_new = """    private fun stopPlayback() {
+                  if (!isPlaying) {
+                      playbackAudio.pause()
+                      return
+                  }
+                  isPlaying = false
+                  handler.removeCallbacks(playRunnable)
+                  playbackAudio.pause()
+                  btnPlay.setIconType(IconView.Type.PLAY)
+              }"""
+          if s.count(stop_old) != 1:
+              raise SystemExit("MainActivity stopPlayback anchor mismatch")
+          s = s.replace(stop_old, stop_new, 1)
+
+          play_anchor = "        val activePl = pl\\n        val stepStartWall = SystemClock.elapsedRealtime()\\n"
+          if s.count(play_anchor) != 1:
+              raise SystemExit("MainActivity active playback clip anchor mismatch")
+          s = s.replace(
+              play_anchor,
+              "        val activePl = pl\\n        playbackAudio.play(activePl.clip.sourceKey, activePl.clip.uri, fallbackSourceMs)\\n        val stepStartWall = SystemClock.elapsedRealtime()\\n",
+              1
+          )
+
+          destroy_anchor = "        stopAllMotion()\\n        engine?.release()\\n"
+          if s.count(destroy_anchor) != 1:
+              raise SystemExit("MainActivity onDestroy anchor mismatch")
+          s = s.replace(destroy_anchor, "        stopAllMotion()\\n        playbackAudio.release()\\n        engine?.release()\\n", 1)
+          main.write_text(s)
+
+          audio = root / "PlaybackAudioController.kt"
+          audio.write_text(r'''package com.cupcake.scrubengine
+
+          import android.media.AudioAttributes
+          import android.media.MediaPlayer
+          import android.net.Uri
+          import android.util.Log
+          import android.content.Context
+          import android.os.SystemClock
+
+          /**
+           * Audio output used only by timeline playback. Scrubbing and frame stepping stay silent.
+           * A separate player keeps the native video decoder and its 60-fps frame loop untouched.
+           */
+          internal class PlaybackAudioController(context: Context) {
+              private val appContext = context.applicationContext
+              private var player: MediaPlayer? = null
+              private var activeKey: String? = null
+              private var generation = 0
+              private var prepared = false
+              private var pendingSourceMs = 0L
+              private var lastSyncMs = 0L
+
+              fun play(key: String, uri: Uri, sourceMs: Long) {
+                  val target = sourceMs.coerceAtLeast(0L)
+                  if (activeKey != key || player == null) {
+                      open(key, uri, target)
+                      return
+                  }
+
+                  pendingSourceMs = target
+                  val current = player ?: return
+                  if (!prepared) return
+
+                  val now = SystemClock.elapsedRealtime()
+                  try {
+                      if (!current.isPlaying) {
+                          current.seekTo(target.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+                          current.start()
+                          lastSyncMs = now
+                      } else if (now - lastSyncMs >= 500L) {
+                          val drift = kotlin.math.abs(current.currentPosition.toLong() - target)
+                          if (drift > 180L) {
+                              current.seekTo(target.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+                          }
+                          lastSyncMs = now
+                      }
+                  } catch (e: IllegalStateException) {
+                      Log.w(TAG, "AUDIO_SYNC_FAILED key=$key", e)
+                  }
+              }
+
+              private fun open(key: String, uri: Uri, sourceMs: Long) {
+                  releasePlayer()
+                  val token = ++generation
+                  activeKey = key
+                  pendingSourceMs = sourceMs
+                  prepared = false
+                  try {
+                      val next = MediaPlayer()
+                      player = next
+                      next.setAudioAttributes(
+                          AudioAttributes.Builder()
+                              .setUsage(AudioAttributes.USAGE_MEDIA)
+                              .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                              .build()
+                      )
+                      next.setOnPreparedListener { ready ->
+                          if (token != generation || ready !== player) return@setOnPreparedListener
+                          prepared = true
+                          try {
+                              ready.seekTo(pendingSourceMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+                              ready.start()
+                              lastSyncMs = SystemClock.elapsedRealtime()
+                              Log.i(TAG, "AUDIO_READY key=$key sourceMs=$pendingSourceMs")
+                          } catch (e: IllegalStateException) {
+                              Log.w(TAG, "AUDIO_START_FAILED key=$key", e)
+                              releasePlayer()
+                          }
+                      }
+                      next.setOnErrorListener { failed, what, extra ->
+                          if (token == generation && failed === player) {
+                              Log.i(TAG, "AUDIO_UNAVAILABLE key=$key what=$what extra=$extra")
+                              releasePlayer()
+                          }
+                          true
+                      }
+                      next.setDataSource(appContext, uri)
+                      next.prepareAsync()
+                  } catch (e: Exception) {
+                      Log.i(TAG, "AUDIO_UNAVAILABLE key=$key reason=${e.message}")
+                      releasePlayer()
+                  }
+              }
+
+              fun pause() {
+                  try {
+                      if (prepared && player?.isPlaying == true) player?.pause()
+                  } catch (_: IllegalStateException) {}
+              }
+
+              fun release() {
+                  generation++
+                  releasePlayer()
+              }
+
+              private fun releasePlayer() {
+                  val old = player
+                  player = null
+                  activeKey = null
+                  prepared = false
+                  try {
+                      old?.setOnPreparedListener(null)
+                      old?.setOnErrorListener(null)
+                      old?.release()
+                  } catch (_: Exception) {}
+              }
+
+              private companion object {
+                  const val TAG = "CupcakePlaybackAudio"
+              }
+          }
+          ''')
+          print("Added independent playback audio with clip switching, trim offsets and drift correction.")
+          PY
+
       - name: Validate imported application sources
         run: |
           required_files=(
