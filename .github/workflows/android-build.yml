@@ -899,7 +899,7 @@ jobs:
           s = cpp.read_text()
 
           # Per-native-call counters; these are observational only.
-          field_anchor = "    int64_t lastPtsUs = -1;\\n"
+          field_anchor = "    int64_t lastPtsUs = -1;\n"
           if s.count(field_anchor) != 1:
               raise SystemExit("Native decoder diagnostic field anchor mismatch")
           fields = """    int64_t diagInputWaitUs = 0;
@@ -911,7 +911,7 @@ jobs:
           s = s.replace(field_anchor, field_anchor + fields, 1)
 
           # Measure codec waits and output handling without changing timeout values.
-          input_old = "                ssize_t inIdx = AMediaCodec_dequeueInputBuffer(codec, 2000);\\n"
+          input_old = "                ssize_t inIdx = AMediaCodec_dequeueInputBuffer(codec, 2000);\n"
           input_new = """                const int64_t inputWaitStartUs = nowUs();
                           ssize_t inIdx = AMediaCodec_dequeueInputBuffer(codec, 2000);
                           diagInputWaitUs += nowUs() - inputWaitStartUs;
@@ -920,7 +920,7 @@ jobs:
               raise SystemExit("Input dequeue diagnostic anchor mismatch")
           s = s.replace(input_old, input_new, 1)
 
-          output_old = "            ssize_t outIdx = AMediaCodec_dequeueOutputBuffer(codec, &info, 1000);\\n"
+          output_old = "            ssize_t outIdx = AMediaCodec_dequeueOutputBuffer(codec, &info, 1000);\n"
           if s.count(output_old) != 1:
               raise SystemExit("Output dequeue timeout anchor mismatch")
           output_new = """            const int64_t outputWaitStartUs = nowUs();
@@ -930,7 +930,7 @@ jobs:
           """
           s = s.replace(output_old, output_new, 1)
 
-          release_old = "                AMediaCodec_releaseOutputBuffer(codec, outIdx, render);\\n"
+          release_old = "                AMediaCodec_releaseOutputBuffer(codec, outIdx, render);\n"
           release_new = """                const int64_t releaseStartUs = nowUs();
                           AMediaCodec_releaseOutputBuffer(codec, outIdx, render);
                           diagReleaseUs += nowUs() - releaseStartUs;
@@ -939,14 +939,14 @@ jobs:
               raise SystemExit("Output release diagnostic anchor mismatch")
           s = s.replace(release_old, release_new, 1)
 
-          render_old = "                    renderOesToScreen(env);\\n"
+          render_old = "                    renderOesToScreen(env);\n"
           render_new = """                    const int64_t renderStartUs = nowUs();
                               renderOesToScreen(env);
                               diagRenderUs += nowUs() - renderStartUs;
           """
           # There may be other render calls; restrict to decodeNextFrame body.
           ds = s.index("    bool decodeNextFrame(")
-          de = s.index("\\n    void destroy(", ds)
+          de = s.index("\n    void destroy(", ds)
           method = s[ds:de]
           if method.count(render_old) != 1:
               raise SystemExit("OES render diagnostic anchor mismatch")
@@ -955,7 +955,7 @@ jobs:
 
           # Extend only nativeStepFrame's output array; other JNI methods retain their contracts.
           ns = s.index("Java_com_cupcake_scrubengine_NativeScrubEngine_nativeStepFrame(")
-          ne = s.index("\\nJNIEXPORT void JNICALL", ns)
+          ne = s.index("\nJNIEXPORT void JNICALL", ns)
           step = s[ns:ne]
           if step.count("jlong stats[9]") != 1:
               raise SystemExit("nativeStepFrame stats declaration mismatch")
@@ -963,7 +963,7 @@ jobs:
           step = step.replace("env->SetLongArrayRegion(outStats, 0, 9, stats);", "env->SetLongArrayRegion(outStats, 0, 14, stats);")
           if step.count("SetLongArrayRegion(outStats, 0, 14, stats);") < 3:
               raise SystemExit("nativeStepFrame stats writes were not all expanded")
-          reset = "    int64_t t0 = nowUs();\\n"
+          reset = "    int64_t t0 = nowUs();\n"
           if step.count(reset) != 1:
               raise SystemExit("nativeStepFrame per-call reset anchor mismatch")
           step = step.replace(reset, reset + """    eng->diagInputWaitUs = 0;
@@ -1011,7 +1011,7 @@ jobs:
 
           models = root / "CupcakeScrubModels.kt"
           ms = models.read_text()
-          anchor = "    val mainCallbackWaitMs: Float = 0f\\n)"
+          anchor = "    val mainCallbackWaitMs: Float = 0f\n)"
           if ms.count(anchor) != 1:
               raise SystemExit("FrameStepResult Kotlin model anchor mismatch")
           ms = ms.replace(anchor, """    val mainCallbackWaitMs: Float = 0f,
@@ -1025,7 +1025,7 @@ jobs:
 
           main = root / "MainActivity.kt"
           ms = main.read_text()
-          event_anchor = "                      val callbackWaitMs: Float\\n"
+          event_anchor = "                      val callbackWaitMs: Float\n"
           if ms.count(event_anchor) != 1:
               raise SystemExit("PipelineEvent decoder fields anchor mismatch")
           ms = ms.replace(event_anchor, event_anchor + """                      , val decoderInputWaitMs: Float,
@@ -1034,7 +1034,7 @@ jobs:
                           val decoderRenderMs: Float,
                           val decoderOutputTimeouts: Int
           """, 1)
-          call_old = "                          callbackWaitMs\\n"
+          call_old = "                          callbackWaitMs\n"
           if ms.count(call_old) != 1:
               raise SystemExit("PipelineEvent constructor anchor mismatch")
           ms = ms.replace(call_old, """                          callbackWaitMs,
@@ -1044,7 +1044,7 @@ jobs:
                                       res.decoderRenderMs,
                                       res.decoderOutputTimeouts
           """, 1)
-          report_anchor = '                          stage("Main callback wait", pipelineSnap.map { it.callbackWaitMs })\\n'
+          report_anchor = '                          stage("Main callback wait", pipelineSnap.map { it.callbackWaitMs })\n'
           if ms.count(report_anchor) != 1:
               raise SystemExit("Pipeline report decoder insertion anchor mismatch")
           report = """                          stage("Decoder input wait", pipelineSnap.map { it.decoderInputWaitMs })
@@ -1054,8 +1054,8 @@ jobs:
                                       sb.appendLine("  Output timeout count total: ${pipelineSnap.sumOf { it.decoderOutputTimeouts }}")
           """
           ms = ms.replace(report_anchor, report + report_anchor, 1)
-          ms = ms.replace("res.mainCallbackWaitMs\\n", "res.mainCallbackWaitMs\\n", 1)
-          ms = ms.replace("                    nativeReportedMs = res.decodeMs,\\n                    callbackWaitMs = res.mainCallbackWaitMs\\n", """                    nativeReportedMs = res.decodeMs,
+          ms = ms.replace("res.mainCallbackWaitMs\n", "res.mainCallbackWaitMs\n", 1)
+          ms = ms.replace("                    nativeReportedMs = res.decodeMs,\n                    callbackWaitMs = res.mainCallbackWaitMs\n", """                    nativeReportedMs = res.decodeMs,
                                   callbackWaitMs = res.mainCallbackWaitMs,
                                   decoderInputWaitMs = res.decoderInputWaitMs,
                                   decoderOutputWaitMs = res.decoderOutputWaitMs,
