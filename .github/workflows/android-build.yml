@@ -346,11 +346,15 @@ jobs:
               private var activeKey: String? = null
               private var generation = 0
               private var prepared = false
+              private var shouldPlay = false
+              private var unavailableKey: String? = null
               private var pendingSourceMs = 0L
               private var lastSyncMs = 0L
 
               fun play(key: String, uri: Uri, sourceMs: Long) {
                   val target = sourceMs.coerceAtLeast(0L)
+                  if (unavailableKey == key) return
+                  shouldPlay = true
                   if (activeKey != key || player == null) {
                       open(key, uri, target)
                       return
@@ -378,6 +382,8 @@ jobs:
                   releasePlayer()
                   val token = ++generation
                   activeKey = key
+                  unavailableKey = null
+                  shouldPlay = true
                   pendingSourceMs = sourceMs
                   prepared = false
                   try {
@@ -392,6 +398,7 @@ jobs:
                       next.setOnPreparedListener { ready ->
                           if (token != generation || ready !== player) return@setOnPreparedListener
                           prepared = true
+                          if (!shouldPlay) return@setOnPreparedListener
                           try {
                               ready.seekTo(pendingSourceMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
                               ready.start()
@@ -405,6 +412,7 @@ jobs:
                       next.setOnErrorListener { failed, what, extra ->
                           if (token == generation && failed === player) {
                               Log.i(TAG, "AUDIO_UNAVAILABLE key=" + key + " what=" + what + " extra=" + extra)
+                              unavailableKey = key
                               releasePlayer()
                           }
                           true
@@ -413,11 +421,13 @@ jobs:
                       next.prepareAsync()
                   } catch (e: Exception) {
                       Log.i(TAG, "AUDIO_UNAVAILABLE key=" + key + " reason=" + e.message)
+                      unavailableKey = key
                       releasePlayer()
                   }
               }
 
               fun pause() {
+                  shouldPlay = false
                   try {
                       if (prepared && player?.isPlaying == true) player?.pause()
                   } catch (_: IllegalStateException) {}
@@ -425,6 +435,7 @@ jobs:
 
               fun release() {
                   generation++
+                  shouldPlay = false
                   releasePlayer()
               }
 
@@ -433,6 +444,7 @@ jobs:
                   player = null
                   activeKey = null
                   prepared = false
+                  shouldPlay = false
                   try {
                       old?.setOnPreparedListener(null)
                       old?.setOnErrorListener(null)
