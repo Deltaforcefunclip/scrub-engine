@@ -287,15 +287,15 @@ jobs:
           main = root / "MainActivity.kt"
           s = main.read_text()
 
-          field_pattern = r"(?m)^(\\s*)private var isPlaying = false\\s*$"
+          field_pattern = r"(?m)^(\s*)private var isPlaying = false\s*$"
           def add_audio_field(match):
               indent = match.group(1)
-              return indent + "private val playbackAudio by lazy { PlaybackAudioController(applicationContext) }\\n" + match.group(0)
+              return indent + "private val playbackAudio by lazy { PlaybackAudioController(applicationContext) }\n" + match.group(0)
           s, field_count = re.subn(field_pattern, add_audio_field, s, count=1)
           if field_count != 1:
               raise SystemExit("Could not find MainActivity playback state field")
 
-          stop_pattern = r"(?s)    private fun stopPlayback\\(\\) \\{.*?\\n    \\}"
+          stop_pattern = r"(?s)    private fun stopPlayback\(\) \{.*?\n    \}"
           stop_replacement = """    private fun stopPlayback() {
                   if (!isPlaying) {
                       playbackAudio.pause()
@@ -310,18 +310,18 @@ jobs:
           if stop_count != 1:
               raise SystemExit("MainActivity stopPlayback method mismatch")
 
-          active_pattern = r"(?m)^(\\s*)val activePl = pl\\n"
+          active_pattern = r"(?m)^(\s*)val activePl = pl\n"
           def add_audio_call(match):
               indent = match.group(1)
-              return f"{indent}val activePl = pl\\n{indent}playbackAudio.play(activePl.clip.sourceKey, activePl.clip.uri, fallbackSourceMs)\\n"
+              return f"{indent}val activePl = pl\n{indent}playbackAudio.play(activePl.clip.sourceKey, activePl.clip.uri, fallbackSourceMs)\n"
           s, active_count = re.subn(active_pattern, add_audio_call, s, count=1)
           if active_count != 1:
               raise SystemExit("MainActivity playback clip selection mismatch")
 
-          destroy_pattern = r"(?s)(override fun onDestroy\\(\\) \\{.*?stopAllMotion\\(\\)\\n)"
+          destroy_pattern = r"(?s)(override fun onDestroy\(\) \{.*?stopAllMotion\(\)\n)"
           s, destroy_count = re.subn(
               destroy_pattern,
-              lambda m: m.group(1) + "        playbackAudio.release()\\n",
+              lambda m: m.group(1) + "        playbackAudio.release()\n",
               s,
               count=1
           )
@@ -370,7 +370,7 @@ jobs:
                           lastSyncMs = now
                       }
                   } catch (e: IllegalStateException) {
-                      Log.w(TAG, "AUDIO_SYNC_FAILED key=$key", e)
+                      Log.w(TAG, "AUDIO_SYNC_FAILED key=" + key, e)
                   }
               }
 
@@ -396,15 +396,15 @@ jobs:
                               ready.seekTo(pendingSourceMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
                               ready.start()
                               lastSyncMs = SystemClock.elapsedRealtime()
-                              Log.i(TAG, "AUDIO_READY key=$key sourceMs=$pendingSourceMs")
+                              Log.i(TAG, "AUDIO_READY key=" + key + " sourceMs=" + pendingSourceMs)
                           } catch (e: IllegalStateException) {
-                              Log.w(TAG, "AUDIO_START_FAILED key=$key", e)
+                              Log.w(TAG, "AUDIO_START_FAILED key=" + key, e)
                               releasePlayer()
                           }
                       }
                       next.setOnErrorListener { failed, what, extra ->
                           if (token == generation && failed === player) {
-                              Log.i(TAG, "AUDIO_UNAVAILABLE key=$key what=$what extra=$extra")
+                              Log.i(TAG, "AUDIO_UNAVAILABLE key=" + key + " what=" + what + " extra=" + extra)
                               releasePlayer()
                           }
                           true
@@ -412,7 +412,7 @@ jobs:
                       next.setDataSource(appContext, uri)
                       next.prepareAsync()
                   } catch (e: Exception) {
-                      Log.i(TAG, "AUDIO_UNAVAILABLE key=$key reason=${e.message}")
+                      Log.i(TAG, "AUDIO_UNAVAILABLE key=" + key + " reason=" + e.message)
                       releasePlayer()
                   }
               }
