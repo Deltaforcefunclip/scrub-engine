@@ -330,6 +330,24 @@ jobs:
           )
           if destroy_count != 1:
               raise SystemExit("MainActivity onDestroy cleanup mismatch")
+
+          # Preview dimensions are already applied when clip metadata arrives.
+          # Re-posting a layout-param update for every decoded frame creates UI
+          # work and can delay the next playback request on the main thread.
+          play_start = s.index("    private fun runNextPlayFrame()")
+          play_end = s.find("\n    private fun ", play_start + 1)
+          if play_end < 0:
+              raise SystemExit("Could not isolate playback method for UI optimization")
+          play_method = s[play_start:play_end]
+          play_method, aspect_count = re.subn(
+              r"(?m)^\s*fitPreviewAspect\(activePl\.clip\.width, activePl\.clip\.height, activePl\.clip\.rotationDeg\)\n",
+              "",
+              play_method,
+              count=1
+          )
+          if aspect_count != 1:
+              raise SystemExit("Playback per-frame aspect-layout call mismatch")
+          s = s[:play_start] + play_method + s[play_end:]
           main.write_text(s)
 
           audio = root / "PlaybackAudioController.kt"
