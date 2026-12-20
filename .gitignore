@@ -1,0 +1,26 @@
+# Android / Gradle
+.gradle/
+**/build/
+**/.cxx/
+**/.externalNativeBuild/
+local.properties
+*.iml
+.idea/
+*.log
+
+# Native / generated
+.cg/
+*.bak
+*.tmp
+*.swp
+
+# Signing material — never commit credentials or private keys
+*.jks
+*.keystore
+release.properties
+key.properties
+
+# Build outputs
+*.apk
+*.aab
+*.aar
