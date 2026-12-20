@@ -102,6 +102,58 @@ jobs:
           p.write_text(s)
           print("Applied SurfaceTexture transform and aligned direct OES preview with cached output.")
           PY
+          # Reuse one JNI float array for the SurfaceTexture transform. Creating and
+          # deleting a Java array on every rendered frame adds avoidable GC/JNI work.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("app/src/main/cpp/scrub_engine.cpp")
+          s = p.read_text()
+          field = "    jmethodID midGetTransformMatrix = nullptr;\n"
+          if s.count(field) != 1:
+              raise SystemExit("SurfaceTexture matrix field anchor mismatch")
+          s = s.replace(field, field + "    jfloatArray surfaceTexMatrixArray = nullptr;\n", 1)
+
+          create = '        midGetTransformMatrix = env->GetMethodID(stCls, "getTransformMatrix", "([F)V");\n'
+          if s.count(create) != 1:
+              raise SystemExit("SurfaceTexture matrix creation anchor mismatch")
+          s = s.replace(create, create + '''        jfloatArray matrixArray = env->NewFloatArray(16);
+                  if (matrixArray) {
+                      surfaceTexMatrixArray = (jfloatArray)env->NewGlobalRef(matrixArray);
+                      env->DeleteLocalRef(matrixArray);
+                  }
+          ''', 1)
+
+          old = '''        jfloatArray matrix = env->NewFloatArray(16);
+                  if (!matrix) return;
+                  env->CallVoidMethod(surfaceTextureObj, midGetTransformMatrix, matrix);
+                  jfloat* values = env->GetFloatArrayElements(matrix, nullptr);
+                  if (values) {
+                      std::memcpy(surfaceTexMatrix, values, sizeof(surfaceTexMatrix));
+                      env->ReleaseFloatArrayElements(matrix, values, JNI_ABORT);
+                  }
+                  env->DeleteLocalRef(matrix);'''
+          new = '''        jfloatArray matrix = surfaceTexMatrixArray;
+                  if (!matrix) return;
+                  env->CallVoidMethod(surfaceTextureObj, midGetTransformMatrix, matrix);
+                  env->GetFloatArrayRegion(matrix, 0, 16, surfaceTexMatrix);'''
+          if s.count(old) != 1:
+              raise SystemExit("SurfaceTexture per-frame array allocation block mismatch")
+          s = s.replace(old, new, 1)
+
+          destroy = '''        if (surfaceTextureObj) {
+                      env->DeleteGlobalRef(surfaceTextureObj);'''
+          if s.count(destroy) != 1:
+              raise SystemExit("SurfaceTexture cleanup anchor mismatch")
+          s = s.replace(destroy, '''        if (surfaceTexMatrixArray) {
+                      env->DeleteGlobalRef(surfaceTexMatrixArray);
+                      surfaceTexMatrixArray = nullptr;
+                  }
+                  if (surfaceTextureObj) {
+                      env->DeleteGlobalRef(surfaceTextureObj);''', 1)
+          p.write_text(s)
+          print("Reused a persistent JNI transform array to avoid per-frame allocation.")
+          PY
+
           # Reverse cache miss: refill from the previous sync frame up to the requested
           # frame, but copy only the final cache window to GPU textures.
           python3 - <<'PY'
