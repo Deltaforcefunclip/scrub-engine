@@ -164,7 +164,7 @@ jobs:
           anchor = "        if (!eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) return false;\n"
           if s.count(anchor) != 1:
               raise SystemExit("EGL make-current anchor mismatch")
-          s = s.replace(anchor, anchor + "        eglSwapInterval(eglDisplay, 0);\\n", 1)
+          s = s.replace(anchor, anchor + "        eglSwapInterval(eglDisplay, 0);\n", 1)
           p.write_text(s)
           print("Disabled EGL swap interval blocking on display vsync.")
           PY
