@@ -41,6 +41,26 @@ jobs:
         run: |
           sdkmanager --install "platforms;android-36" "build-tools;36.0.0" "ndk;26.1.10909125" "cmake;3.22.1"
 
+      - name: Validate imported application sources
+        run: |
+          required_files=(
+            "app/src/main/java/com/cupcake/scrubengine/MainActivity.kt"
+            "app/src/main/java/com/cupcake/scrubengine/NativeScrubEngine.kt"
+            "app/src/main/cpp/scrub_engine.cpp"
+            "app/src/main/res/layout/activity_main.xml"
+          )
+          missing=0
+          for file in "${required_files[@]}"; do
+            if [ ! -s "$file" ]; then
+              echo "::error file=$file::Required original project source is missing or empty."
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            echo "Source import is incomplete. Native compilation is intentionally blocked until the audited original files are added."
+            exit 1
+          fi
+
       - name: Build debug APK
         run: |
           gradle --no-daemon --stacktrace assembleDebug
