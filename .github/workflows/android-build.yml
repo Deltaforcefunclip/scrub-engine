@@ -362,115 +362,72 @@ jobs:
           print("Reduced decoder output dequeue wait from 8ms to 1ms.")
           PY
           # Instrument native playback stages before changing the playback architecture.
-          # Emit rolling averages every 30 presented frames so Logcat identifies
-          # whether codec waits, SurfaceTexture/GL presentation, or cache work dominates.
+          # Report rolling averages every 30 rendered frames to locate the bottleneck.
           python3 - <<'PY'
           from pathlib import Path
+          import re
           p = Path("app/src/main/cpp/scrub_engine.cpp")
           s = p.read_text()
 
-          anchor = """        AMediaCodecBufferInfo info;
-                  int loops = 0;"""
-          replacement = """        AMediaCodecBufferInfo info;
-                  int loops = 0;
-                  int64_t inputWaitUs = 0, outputWaitUs = 0, releaseUs = 0, renderUs = 0, cacheUs = 0;
-                  int64_t stageStartUs = 0;"""
-          if s.count(anchor) != 1:
-              raise SystemExit("Native stage timer initialization anchor mismatch")
-          s = s.replace(anchor, replacement, 1)
+          def sub_once(pattern, repl, label, flags=0):
+              global s
+              s, n = re.subn(pattern, repl, s, count=1, flags=flags)
+              if n != 1:
+                  raise SystemExit(label + " anchor mismatch: " + str(n))
 
-          old = "                ssize_t inIdx = AMediaCodec_dequeueInputBuffer(codec, 2000);"
-          new = """                stageStartUs = nowUs();
-                          ssize_t inIdx = AMediaCodec_dequeueInputBuffer(codec, 2000);
-                          inputWaitUs += nowUs() - stageStartUs;"""
-          if s.count(old) != 1:
-              raise SystemExit("Input dequeue timing anchor mismatch")
-          s = s.replace(old, new, 1)
+          sub_once(
+              r"(bool decodeNextFrame\([^)]*\) \{\n\s*if \(!codec \|\| !extractor\) return false;\n\s*AMediaCodecBufferInfo info;\n\s*int loops = 0;)",
+              lambda m: m.group(1) + """
+                          int64_t inputWaitUs = 0, outputWaitUs = 0, releaseUs = 0, renderUs = 0, cacheUs = 0;
+                          int64_t stageStartUs = 0;
+                          static int diagFrames = 0;
+                          static int64_t sumInputUs = 0, sumOutputUs = 0, sumReleaseUs = 0, sumRenderUs = 0, sumCacheUs = 0;""",
+              "Native stage timer initialization", re.S)
 
-          old = "                ssize_t outIdx = AMediaCodec_dequeueOutputBuffer(codec, &info, 1000);"
-          new = """                stageStartUs = nowUs();
-                          ssize_t outIdx = AMediaCodec_dequeueOutputBuffer(codec, &info, 1000);
-                          outputWaitUs += nowUs() - stageStartUs;"""
-          if s.count(old) != 1:
-              raise SystemExit("Output dequeue timing anchor mismatch")
-          s = s.replace(old, new, 1)
+          sub_once(
+              r"(?m)^(\s*)ssize_t inIdx = AMediaCodec_dequeueInputBuffer\(codec, 2000\);$",
+              lambda m: m.group(1) + "stageStartUs = nowUs();\n" + m.group(1) + "ssize_t inIdx = AMediaCodec_dequeueInputBuffer(codec, 2000);\n" + m.group(1) + "inputWaitUs += nowUs() - stageStartUs;",
+              "Input dequeue timing")
 
-          old = "                AMediaCodec_releaseOutputBuffer(codec, outIdx, render);"
-          new = """                stageStartUs = nowUs();
-                          AMediaCodec_releaseOutputBuffer(codec, outIdx, render);
-                          releaseUs += nowUs() - stageStartUs;"""
-          if s.count(old) != 1:
-              raise SystemExit("Output release timing anchor mismatch")
-          s = s.replace(old, new, 1)
+          sub_once(
+              r"(?m)^(\s*)ssize_t outIdx = AMediaCodec_dequeueOutputBuffer\(codec, &info, 1000\);$",
+              lambda m: m.group(1) + "stageStartUs = nowUs();\n" + m.group(1) + "ssize_t outIdx = AMediaCodec_dequeueOutputBuffer(codec, &info, 1000);\n" + m.group(1) + "outputWaitUs += nowUs() - stageStartUs;",
+              "Output dequeue timing")
 
-          old = """                    renderOesToScreen(env);
-                                  if (!skipCacheCopy) {
-                                      storeCurrentOesInCache(info.presentationTimeUs);
-                                  }"""
-          new = """                    stageStartUs = nowUs();
-                                      renderOesToScreen(env);
-                                      renderUs += nowUs() - stageStartUs;
-                                      if (!skipCacheCopy) {
-                                          stageStartUs = nowUs();
-                                          storeCurrentOesInCache(info.presentationTimeUs);
-                                          cacheUs += nowUs() - stageStartUs;
-                                      }
-                                      static int diagFrames = 0;
-                                      static int64_t sumInputUs = 0, sumOutputUs = 0, sumReleaseUs = 0, sumRenderUs = 0, sumCacheUs = 0;
-                                      ++diagFrames;
-                                      sumInputUs += inputWaitUs;
-                                      sumOutputUs += outputWaitUs;
-                                      sumReleaseUs += releaseUs;
-                                      sumRenderUs += renderUs;
-                                      sumCacheUs += cacheUs;
-                                      if (diagFrames % 30 == 0) {
-                                          LOGI("PLAY_STAGE n=%d avgInput=%.2fms avgOutput=%.2fms avgRelease=%.2fms avgRender=%.2fms avgCache=%.2fms",
-                                              diagFrames,
-                                              sumInputUs / 30000.0,
-                                              sumOutputUs / 30000.0,
-                                              sumReleaseUs / 30000.0,
-                                              sumRenderUs / 30000.0,
-                                              sumCacheUs / 30000.0);
-                                          sumInputUs = sumOutputUs = sumReleaseUs = sumRenderUs = sumCacheUs = 0;
-                                      }"""
-          if s.count(old) != 1:
-              raise SystemExit("Native render/cache timing anchor mismatch")
-          s = s.replace(old, new, 1)
+          sub_once(
+              r"(?m)^(\s*)AMediaCodec_releaseOutputBuffer\(codec, outIdx, render\);$",
+              lambda m: m.group(1) + "stageStartUs = nowUs();\n" + m.group(1) + "AMediaCodec_releaseOutputBuffer(codec, outIdx, render);\n" + m.group(1) + "releaseUs += nowUs() - stageStartUs;",
+              "Output release timing")
 
-          # Split the render stage into SurfaceTexture latch and EGL presentation.
-          old = """        env->CallVoidMethod(surfaceTextureObj, midUpdateTexImage);
-                  glBindFramebuffer(GL_FRAMEBUFFER, 0);
-                  glViewport(0, 0, ANativeWindow_getWidth(window), ANativeWindow_getHeight(window));
-                  drawQuad(progOes, GL_TEXTURE_EXTERNAL_OES, oesTexId, false);
-                  eglSwapBuffers(eglDisplay, eglSurface);"""
-          new = """        static int renderDiagFrames = 0;
-                  static int64_t sumLatchUs = 0, sumDrawUs = 0, sumSwapUs = 0;
-                  int64_t stageUs = nowUs();
-                  env->CallVoidMethod(surfaceTextureObj, midUpdateTexImage);
-                  int64_t latchUs = nowUs() - stageUs;
-                  stageUs = nowUs();
-                  glBindFramebuffer(GL_FRAMEBUFFER, 0);
-                  glViewport(0, 0, ANativeWindow_getWidth(window), ANativeWindow_getHeight(window));
-                  drawQuad(progOes, GL_TEXTURE_EXTERNAL_OES, oesTexId, false);
-                  int64_t drawUs = nowUs() - stageUs;
-                  stageUs = nowUs();
-                  eglSwapBuffers(eglDisplay, eglSurface);
-                  int64_t swapUs = nowUs() - stageUs;
-                  ++renderDiagFrames;
-                  sumLatchUs += latchUs;
-                  sumDrawUs += drawUs;
-                  sumSwapUs += swapUs;
-                  if (renderDiagFrames % 30 == 0) {
-                      LOGI("PLAY_RENDER n=%d avgLatch=%.2fms avgDraw=%.2fms avgSwap=%.2fms",
-                          renderDiagFrames, sumLatchUs / 30000.0, sumDrawUs / 30000.0, sumSwapUs / 30000.0);
-                      sumLatchUs = sumDrawUs = sumSwapUs = 0;
-                  }"""
-          if s.count(old) != 1:
-              raise SystemExit("OES render stage timing anchor mismatch")
-          s = s.replace(old, new, 1)
+          sub_once(
+              r"(?m)^(\s*)renderOesToScreen\(env\);$",
+              lambda m: m.group(1) + "stageStartUs = nowUs();\n" + m.group(1) + "renderOesToScreen(env);\n" + m.group(1) + "renderUs += nowUs() - stageStartUs;",
+              "OES render timing")
 
+          sub_once(
+              r"(?m)^(\s*)storeCurrentOesInCache\(info\.presentationTimeUs\);$",
+              lambda m: m.group(1) + "stageStartUs = nowUs();\n" + m.group(1) + "storeCurrentOesInCache(info.presentationTimeUs);\n" + m.group(1) + "cacheUs += nowUs() - stageStartUs;",
+              "GPU cache copy timing")
+
+          # Add one aggregate sample only after a successfully rendered frame.
+          fn = s.index("bool decodeNextFrame(")
+          ret = s.index("                    return true;", fn)
+          report = """                    ++diagFrames;
+                              sumInputUs += inputWaitUs;
+                              sumOutputUs += outputWaitUs;
+                              sumReleaseUs += releaseUs;
+                              sumRenderUs += renderUs;
+                              sumCacheUs += cacheUs;
+                              if (diagFrames % 30 == 0) {
+                                  LOGI("PLAY_STAGE n=%d avgInput=%.2fms avgOutput=%.2fms avgRelease=%.2fms avgRender=%.2fms avgCache=%.2fms",
+                                      diagFrames, sumInputUs / 30000.0, sumOutputUs / 30000.0,
+                                      sumReleaseUs / 30000.0, sumRenderUs / 30000.0, sumCacheUs / 30000.0);
+                                  sumInputUs = sumOutputUs = sumReleaseUs = sumRenderUs = sumCacheUs = 0;
+                              }
+          """
+          s = s[:ret] + report + s[ret:]
           p.write_text(s)
-          print("Added rolling native codec/render stage diagnostics.")
+          print("Added rolling native codec, SurfaceTexture/GL render, and cache timing diagnostics.")
           PY
 
           # The source archive is authoritative for app code, but keep required native
