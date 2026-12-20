@@ -188,6 +188,87 @@ jobs:
           p.write_text(s)
           print("Applied exact-target reverse GOP refill with a 42-frame GPU cache window.")
           PY
+          # Playback catch-up: use wall-clock elapsed time to skip stale decoded
+          # frames instead of presenting them one-by-one after a late callback.
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p = Path("app/src/main/cpp/scrub_engine.cpp")
+          s = p.read_text()
+          if "#include <algorithm>" not in s:
+              s = s.replace("#include <atomic>\n", "#include <algorithm>\n#include <atomic>\n", 1)
+          if s.count("    int64_t lastPtsUs = -1;\n") != 1:
+              raise SystemExit("lastPtsUs field anchor mismatch")
+          s = s.replace("    int64_t lastPtsUs = -1;\n", "    int64_t lastPtsUs = -1;\n    int64_t lastPlayWallUs = 0;\n", 1)
+          old_sig = "bool present = true, int64_t cacheFromUs = -1)"
+          if s.count(old_sig) != 1:
+              raise SystemExit("decodeNextFrame extended signature mismatch")
+          s = s.replace(old_sig, "bool present = true, int64_t cacheFromUs = -1, int64_t presentAtOrAfterUs = -1)", 1)
+          old_present = "                    if (present) {\n"
+          new_present = "                    if (present && (presentAtOrAfterUs < 0 || info.presentationTimeUs + frameDeltaUs / 2 >= presentAtOrAfterUs)) {\n"
+          if s.count(old_present) != 1:
+              raise SystemExit("decode presentation condition mismatch")
+          s = s.replace(old_present, new_present, 1)
+
+          mark_anchor = "    eng->needsResync = true;\n"
+          if s.count(mark_anchor) != 1:
+              raise SystemExit("resync marker anchor mismatch")
+          s = s.replace(mark_anchor, mark_anchor + "    eng->lastPlayWallUs = 0;\n", 1)
+
+          old_forward = r"(?s)    int64_t pts = -1;\n    bool eos = false;\n    bool ok = eng->decodeNextFrame\(env, fastPlay, &pts, &eos\);\n    stats\[0\] = pts;\n    stats\[1\] = nowUs\(\) - t0;\n    stats\[3\] = eos \? 1 : 0;\n    stats\[8\] = \(jlong\)eng->frameCache.size\(\);\n    env->SetLongArrayRegion\(outStats, 0, 9, stats\);\n    return \(ok \|\| eos\) \? JNI_TRUE : JNI_FALSE;"
+          new_forward = """    int64_t pts = -1;
+          bool eos = false;
+          bool ok = false;
+          int decodedFrames = 0;
+          if (fastPlay) {
+              const int64_t tickUs = nowUs();
+              const int64_t elapsedUs = eng->lastPlayWallUs > 0
+                  ? std::max<int64_t>(eng->frameDeltaUs, tickUs - eng->lastPlayWallUs)
+                  : eng->frameDeltaUs;
+              eng->lastPlayWallUs = tickUs;
+              const int64_t playTargetUs = eng->lastPtsUs >= 0
+                  ? eng->lastPtsUs + elapsedUs : -1;
+              while (decodedFrames < 12) {
+                  int64_t candidatePts = -1;
+                  bool frameEos = false;
+                  bool gotFrame = eng->decodeNextFrame(
+                      env, true, &candidatePts, &frameEos, true, -1, playTargetUs);
+                  if (!gotFrame) {
+                      eos = frameEos;
+                      if (eos) break;
+                      continue;
+                  }
+                  ++decodedFrames;
+                  pts = candidatePts;
+                  eos = frameEos;
+                  if (playTargetUs < 0 || candidatePts + eng->frameDeltaUs / 2 >= playTargetUs) {
+                      ok = true;
+                      break;
+                  }
+              }
+              if (!ok && pts >= 0) {
+                  eng->renderOesToScreen(env);
+                  ok = true;
+              }
+          } else {
+              eng->lastPlayWallUs = 0;
+              ok = eng->decodeNextFrame(env, false, &pts, &eos);
+              decodedFrames = ok ? 1 : 0;
+          }
+          stats[0] = pts;
+          stats[1] = nowUs() - t0;
+          stats[3] = eos ? 1 : 0;
+          stats[4] = decodedFrames > 0 ? decodedFrames - 1 : 0;
+          stats[8] = (jlong)eng->frameCache.size();
+          env->SetLongArrayRegion(outStats, 0, 9, stats);
+          return (ok || eos) ? JNI_TRUE : JNI_FALSE;"""
+          new_forward = "\n".join(line[10:] if line.startswith("          ") else line for line in new_forward.split("\n"))
+          s, forward_count = re.subn(old_forward, lambda m: new_forward, s, count=1)
+          if forward_count != 1:
+              raise SystemExit("playback forward block regex mismatch")
+          p.write_text(s)
+          print("Applied wall-clock playback catch-up with bounded 12-frame dropping.")
+          PY
           # The source archive is authoritative for app code, but keep required native
           # platform libraries linked even if its historical CMakeLists is older.
           printf '\ntarget_link_libraries(cupcake_scrub_engine EGL GLESv2)\n' >> app/src/main/cpp/CMakeLists.txt
