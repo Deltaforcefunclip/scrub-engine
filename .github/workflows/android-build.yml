@@ -161,7 +161,7 @@ jobs:
           from pathlib import Path
           p = Path("app/src/main/cpp/scrub_engine.cpp")
           s = p.read_text()
-          anchor = "        if (!eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) return false;\\n"
+          anchor = "        if (!eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) return false;\n"
           if s.count(anchor) != 1:
               raise SystemExit("EGL make-current anchor mismatch")
           s = s.replace(anchor, anchor + "        eglSwapInterval(eglDisplay, 0);\\n", 1)
