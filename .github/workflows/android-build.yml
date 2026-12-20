@@ -52,6 +52,8 @@ jobs:
           test -s "$ARCHIVE" || { echo "::error::Source archive is missing."; exit 1; }
           mkdir -p /tmp/scrub-engine-source
           unzip -q "$ARCHIVE" -d /tmp/scrub-engine-source
+          # The uploaded ZIP preserves restrictive phone-side file modes; make the extracted tree readable.
+          chmod -R u+rwX /tmp/scrub-engine-source
           SOURCE_ROOT="$(find /tmp/scrub-engine-source -mindepth 1 -maxdepth 1 -type d | head -n 1)"
           test -n "$SOURCE_ROOT" || { echo "::error::Archive root was not found."; exit 1; }
           test -s "$SOURCE_ROOT/app/src/main/java/com/cupcake/scrubengine/MainActivity.kt"
