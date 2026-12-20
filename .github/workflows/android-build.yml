@@ -281,28 +281,23 @@ jobs:
         run: |
           python3 - <<'PY'
           from pathlib import Path
+          import re
 
           root = Path("app/src/main/java/com/cupcake/scrubengine")
           main = root / "MainActivity.kt"
           s = main.read_text()
 
-          import_anchor = "import android.media.MediaMetadataRetriever\\n"
-          if s.count(import_anchor) != 1:
-              raise SystemExit("MainActivity media import anchor mismatch")
-          s = s.replace(import_anchor, import_anchor + "import android.media.MediaPlayer\\nimport android.media.AudioAttributes\\n", 1)
+          class_anchor = "class MainActivity : AppCompatActivity() {\\n"
+          if s.count(class_anchor) != 1:
+              raise SystemExit("MainActivity class anchor mismatch")
+          s = s.replace(
+              class_anchor,
+              class_anchor + "    private val playbackAudio by lazy { PlaybackAudioController(applicationContext) }\\n",
+              1
+          )
 
-          field_anchor = "    private var engine: NativeScrubEngine? = null\\n"
-          if s.count(field_anchor) != 1:
-              raise SystemExit("MainActivity engine field anchor mismatch")
-          s = s.replace(field_anchor, field_anchor + "    private val playbackAudio by lazy { PlaybackAudioController(applicationContext) }\\n", 1)
-
-          stop_old = """    private fun stopPlayback() {
-                  if (!isPlaying) return
-                  isPlaying = false
-                  handler.removeCallbacks(playRunnable)
-                  btnPlay.setIconType(IconView.Type.PLAY)
-              }"""
-          stop_new = """    private fun stopPlayback() {
+          stop_pattern = r"(?s)    private fun stopPlayback\\(\\) \\{.*?\\n    \\}"
+          stop_replacement = """    private fun stopPlayback() {
                   if (!isPlaying) {
                       playbackAudio.pause()
                       return
@@ -312,38 +307,45 @@ jobs:
                   playbackAudio.pause()
                   btnPlay.setIconType(IconView.Type.PLAY)
               }"""
-          if s.count(stop_old) != 1:
-              raise SystemExit("MainActivity stopPlayback anchor mismatch")
-          s = s.replace(stop_old, stop_new, 1)
+          s, stop_count = re.subn(stop_pattern, lambda _: stop_replacement, s, count=1)
+          if stop_count != 1:
+              raise SystemExit("MainActivity stopPlayback method mismatch")
 
-          play_anchor = "        val activePl = pl\\n        val stepStartWall = SystemClock.elapsedRealtime()\\n"
-          if s.count(play_anchor) != 1:
-              raise SystemExit("MainActivity active playback clip anchor mismatch")
-          s = s.replace(
-              play_anchor,
-              "        val activePl = pl\\n        playbackAudio.play(activePl.clip.sourceKey, activePl.clip.uri, fallbackSourceMs)\\n        val stepStartWall = SystemClock.elapsedRealtime()\\n",
-              1
+          active_pattern = r"(?m)^(\\s*)val activePl = pl\\n"
+          def add_audio_call(match):
+              indent = match.group(1)
+              return (
+                  f"{indent}val activePl = pl\\n"
+                  f"{indent}playbackAudio.play(activePl.clip.sourceKey, activePl.clip.uri, fallbackSourceMs)\\n"
+              )
+          s, active_count = re.subn(active_pattern, add_audio_call, s, count=1)
+          if active_count != 1:
+              raise SystemExit("MainActivity playback clip selection mismatch")
+
+          destroy_pattern = r"(?s)(override fun onDestroy\\(\\) \\{.*?stopAllMotion\\(\\)\\n)"
+          s, destroy_count = re.subn(
+              destroy_pattern,
+              lambda m: m.group(1) + "        playbackAudio.release()\\n",
+              s,
+              count=1
           )
-
-          destroy_anchor = "        stopAllMotion()\\n        engine?.release()\\n"
-          if s.count(destroy_anchor) != 1:
-              raise SystemExit("MainActivity onDestroy anchor mismatch")
-          s = s.replace(destroy_anchor, "        stopAllMotion()\\n        playbackAudio.release()\\n        engine?.release()\\n", 1)
+          if destroy_count != 1:
+              raise SystemExit("MainActivity onDestroy cleanup mismatch")
           main.write_text(s)
 
           audio = root / "PlaybackAudioController.kt"
           audio.write_text(r'''package com.cupcake.scrubengine
 
+          import android.content.Context
           import android.media.AudioAttributes
           import android.media.MediaPlayer
           import android.net.Uri
-          import android.util.Log
-          import android.content.Context
           import android.os.SystemClock
+          import android.util.Log
 
           /**
-           * Audio output used only by timeline playback. Scrubbing and frame stepping stay silent.
-           * A separate player keeps the native video decoder and its 60-fps frame loop untouched.
+           * Independent audio output for timeline playback.
+           * Scrubbing and single-frame stepping remain silent.
            */
           internal class PlaybackAudioController(context: Context) {
               private val appContext = context.applicationContext
@@ -454,7 +456,7 @@ jobs:
               }
           }
           ''')
-          print("Added independent playback audio with clip switching, trim offsets and drift correction.")
+          print("Added playback audio with clip switching, source trim offsets and drift correction.")
           PY
 
       - name: Validate imported application sources
