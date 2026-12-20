@@ -425,8 +425,9 @@ jobs:
                   }
 
           """
+          logger_anchor = "        private val events = ArrayList<MetricEvent>(512)\n"
           if s.count(logger_anchor) != 1:
-              raise SystemExit("DiagnosticLogger pipeline insertion anchor mismatch")
+              raise SystemExit("DiagnosticLogger events insertion anchor mismatch")
           s = s.replace(logger_anchor, pipeline_class + logger_anchor, 1)
           reset_anchor = "        fun reset() {" + chr(10) + "            synchronized(lock) { events.clear() }" + chr(10) + "        }" + chr(10)
           if s.count(reset_anchor) != 1:
