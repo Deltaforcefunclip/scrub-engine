@@ -287,14 +287,15 @@ jobs:
           main = root / "MainActivity.kt"
           s = main.read_text()
 
-          class_anchor = "class MainActivity : AppCompatActivity() {\\n"
-          if s.count(class_anchor) != 1:
-              raise SystemExit("MainActivity class anchor mismatch")
-          s = s.replace(
-              class_anchor,
-              class_anchor + "    private val playbackAudio by lazy { PlaybackAudioController(applicationContext) }\\n",
-              1
+          class_pattern = r"(?m)^class MainActivity[^\\n]*\\{\\n"
+          s, class_count = re.subn(
+              class_pattern,
+              lambda m: m.group(0) + "    private val playbackAudio by lazy { PlaybackAudioController(applicationContext) }\\n",
+              s,
+              count=1
           )
+          if class_count != 1:
+              raise SystemExit("MainActivity class declaration not found")
 
           stop_pattern = r"(?s)    private fun stopPlayback\\(\\) \\{.*?\\n    \\}"
           stop_replacement = """    private fun stopPlayback() {
@@ -343,10 +344,7 @@ jobs:
           import android.os.SystemClock
           import android.util.Log
 
-          /**
-           * Independent audio output for timeline playback.
-           * Scrubbing and single-frame stepping remain silent.
-           */
+          /** Independent audio output for playback; scrubbing and frame stepping stay silent. */
           internal class PlaybackAudioController(context: Context) {
               private val appContext = context.applicationContext
               private var player: MediaPlayer? = null
@@ -362,11 +360,9 @@ jobs:
                       open(key, uri, target)
                       return
                   }
-
                   pendingSourceMs = target
                   val current = player ?: return
                   if (!prepared) return
-
                   val now = SystemClock.elapsedRealtime()
                   try {
                       if (!current.isPlaying) {
@@ -375,9 +371,7 @@ jobs:
                           lastSyncMs = now
                       } else if (now - lastSyncMs >= 500L) {
                           val drift = kotlin.math.abs(current.currentPosition.toLong() - target)
-                          if (drift > 180L) {
-                              current.seekTo(target.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
-                          }
+                          if (drift > 180L) current.seekTo(target.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
                           lastSyncMs = now
                       }
                   } catch (e: IllegalStateException) {
