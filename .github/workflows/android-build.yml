@@ -530,16 +530,16 @@ jobs:
           from pathlib import Path
           p = Path("app/src/main/java/com/cupcake/scrubengine/MainActivity.kt")
           s = p.read_text()
-          field = "    private var lastPlayStepWallMs = 0L\\n"
+          field = "    private var lastPlayStepWallMs = 0L\n"
           if s.count(field) != 1:
               raise SystemExit("Playback UI throttle field anchor mismatch")
-          s = s.replace(field, field + "    private var lastPlaybackUiUpdateWallMs = 0L\\n", 1)
+          s = s.replace(field, field + "    private var lastPlaybackUiUpdateWallMs = 0L\n", 1)
           start = s.index("    private fun runNextPlayFrame()")
-          end = s.find("\\n    private fun ", start + 1)
+          end = s.find("\n    private fun ", start + 1)
           if end < 0:
               raise SystemExit("Could not isolate runNextPlayFrame")
           method = s[start:end]
-          old = "\\n".join([
+          old = "\n".join([
               "                if (outSourceMs >= 0L) {",
               "                    val mapped = (activePl.timelineStartMs + (outSourceMs - activePl.clip.sourceInMs))",
               "                        .coerceIn(activePl.timelineStartMs, activePl.timelineEndMs)",
@@ -551,7 +551,7 @@ jobs:
               "                }",
               ""
           ])
-          new = "\\n".join([
+          new = "\n".join([
               "                if (outSourceMs >= 0L) {",
               "                    val mapped = (activePl.timelineStartMs + (outSourceMs - activePl.clip.sourceInMs))",
               "                        .coerceIn(activePl.timelineStartMs, activePl.timelineEndMs)",
