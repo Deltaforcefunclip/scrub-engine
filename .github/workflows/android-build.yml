@@ -130,69 +130,69 @@ jobs:
               raise SystemExit("decodeNextFrame render/cache block mismatch")
           s = s.replace(old_body, new_body, 1)
           old_reverse = """        // Refill GOP mundur singkat
-        AMediaExtractor_seekTo(eng->extractor, target, AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC);
-        AMediaCodec_flush(eng->codec);
-        eng->inputEos = false;
-        eng->outputEos = false;
-        stats[2] = 1;
-        int64_t pts = -1;
-        bool eos = false;
-        bool ok = eng->decodeNextFrame(env, false, &pts, &eos);
-        stats[0] = pts;
-        stats[1] = nowUs() - t0;
-        stats[3] = eos ? 1 : 0;
-        stats[8] = (jlong)eng->frameCache.size();
-        env->SetLongArrayRegion(outStats, 0, 9, stats);
-        return ok ? JNI_TRUE : JNI_FALSE;"""
+                  AMediaExtractor_seekTo(eng->extractor, target, AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC);
+                  AMediaCodec_flush(eng->codec);
+                  eng->inputEos = false;
+                  eng->outputEos = false;
+                  stats[2] = 1;
+                  int64_t pts = -1;
+                  bool eos = false;
+                  bool ok = eng->decodeNextFrame(env, false, &pts, &eos);
+                  stats[0] = pts;
+                  stats[1] = nowUs() - t0;
+                  stats[3] = eos ? 1 : 0;
+                  stats[8] = (jlong)eng->frameCache.size();
+                  env->SetLongArrayRegion(outStats, 0, 9, stats);
+                  return ok ? JNI_TRUE : JNI_FALSE;"""
           new_reverse = """        // Refill the GOP forward to the exact reverse target. Returning the first
-        // sync frame caused visible jumps (for example 2.15s -> 2.00s -> 0s).
-        AMediaExtractor_seekTo(eng->extractor, target, AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC);
-        AMediaCodec_flush(eng->codec);
-        eng->inputEos = false;
-        eng->outputEos = false;
-        stats[2] = 1;
-        const int64_t cacheFromUs = std::max<int64_t>(
-            0, target - (int64_t)(eng->maxCacheFrames - 1) * eng->frameDeltaUs);
-        int64_t pts = -1;
-        bool eos = false;
-        bool ok = false;
-        int decodedFrames = 0;
-        while (decodedFrames < 180) {
-            int64_t decodedPts = -1;
-            bool frameEos = false;
-            bool gotFrame = eng->decodeNextFrame(
-                env, false, &decodedPts, &frameEos, false, cacheFromUs);
-            if (!gotFrame) {
-                eos = frameEos;
-                if (eos) break;
-                continue;
-            }
-            ++decodedFrames;
-            pts = decodedPts;
-            eos = frameEos;
-            if (decodedPts + eng->frameDeltaUs / 2 >= target) {
-                ok = true;
-                break;
-            }
-        }
-        if (ok) {
-            int64_t renderedPts = -1;
-            if (eng->renderCachedFrame(target, true, &renderedPts)) {
-                pts = renderedPts;
-                eng->lastPtsUs = renderedPts;
-            } else {
-                // Defensive fallback: display the most recently decoded SurfaceTexture frame.
-                eng->renderOesToScreen(env);
-                eng->lastPtsUs = pts;
-            }
-        }
-        stats[0] = ok ? pts : -1;
-        stats[1] = nowUs() - t0;
-        stats[3] = eos ? 1 : 0;
-        stats[4] = decodedFrames > 0 ? decodedFrames - 1 : 0;
-        stats[8] = (jlong)eng->frameCache.size();
-        env->SetLongArrayRegion(outStats, 0, 9, stats);
-        return ok ? JNI_TRUE : JNI_FALSE;"""
+                  // sync frame caused visible jumps (for example 2.15s -> 2.00s -> 0s).
+                  AMediaExtractor_seekTo(eng->extractor, target, AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC);
+                  AMediaCodec_flush(eng->codec);
+                  eng->inputEos = false;
+                  eng->outputEos = false;
+                  stats[2] = 1;
+                  const int64_t cacheFromUs = std::max<int64_t>(
+                      0, target - (int64_t)(eng->maxCacheFrames - 1) * eng->frameDeltaUs);
+                  int64_t pts = -1;
+                  bool eos = false;
+                  bool ok = false;
+                  int decodedFrames = 0;
+                  while (decodedFrames < 180) {
+                      int64_t decodedPts = -1;
+                      bool frameEos = false;
+                      bool gotFrame = eng->decodeNextFrame(
+                          env, false, &decodedPts, &frameEos, false, cacheFromUs);
+                      if (!gotFrame) {
+                          eos = frameEos;
+                          if (eos) break;
+                          continue;
+                      }
+                      ++decodedFrames;
+                      pts = decodedPts;
+                      eos = frameEos;
+                      if (decodedPts + eng->frameDeltaUs / 2 >= target) {
+                          ok = true;
+                          break;
+                      }
+                  }
+                  if (ok) {
+                      int64_t renderedPts = -1;
+                      if (eng->renderCachedFrame(target, true, &renderedPts)) {
+                          pts = renderedPts;
+                          eng->lastPtsUs = renderedPts;
+                      } else {
+                          // Defensive fallback: display the most recently decoded SurfaceTexture frame.
+                          eng->renderOesToScreen(env);
+                          eng->lastPtsUs = pts;
+                      }
+                  }
+                  stats[0] = ok ? pts : -1;
+                  stats[1] = nowUs() - t0;
+                  stats[3] = eos ? 1 : 0;
+                  stats[4] = decodedFrames > 0 ? decodedFrames - 1 : 0;
+                  stats[8] = (jlong)eng->frameCache.size();
+                  env->SetLongArrayRegion(outStats, 0, 9, stats);
+                  return ok ? JNI_TRUE : JNI_FALSE;"""
           if s.count(old_reverse) != 1:
               raise SystemExit("reverse refill block mismatch")
           s = s.replace(old_reverse, new_reverse, 1)
