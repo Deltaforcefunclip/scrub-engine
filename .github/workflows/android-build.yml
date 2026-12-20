@@ -154,6 +154,21 @@ jobs:
           print("Reused a persistent JNI transform array to avoid per-frame allocation.")
           PY
 
+          # Do not let eglSwapBuffers wait for the display's next vsync.
+          # Playback pacing is handled by the decoder clock; a second vsync wait
+          # here can push an otherwise ready frame beyond the 16.7ms budget.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("app/src/main/cpp/scrub_engine.cpp")
+          s = p.read_text()
+          anchor = "        if (!eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) return false;\\n"
+          if s.count(anchor) != 1:
+              raise SystemExit("EGL make-current anchor mismatch")
+          s = s.replace(anchor, anchor + "        eglSwapInterval(eglDisplay, 0);\\n", 1)
+          p.write_text(s)
+          print("Disabled EGL swap interval blocking on display vsync.")
+          PY
+
           # Reverse cache miss: refill from the previous sync frame up to the requested
           # frame, but copy only the final cache window to GPU textures.
           python3 - <<'PY'
