@@ -442,7 +442,7 @@ jobs:
           main = root / "MainActivity.kt"
 
           s = cpp.read_text()
-          class_anchor = "    int64_t frameDeltaUs = 33333;\\n"
+          class_anchor = "    int64_t frameDeltaUs = 33333;\n"
           if s.count(class_anchor) != 1:
               raise SystemExit("Native diagnostic class-field anchor mismatch")
           fields = """    int64_t frameDeltaUs = 33333;
