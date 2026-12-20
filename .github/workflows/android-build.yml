@@ -456,7 +456,7 @@ jobs:
           s = s.replace(class_anchor, fields, 1)
 
           s, n = re.subn(
-              r"(?m)^\\s*static int diagFrames = 0;\\n\\s*static int64_t sumInputUs = 0, sumOutputUs = 0, sumReleaseUs = 0, sumRenderUs = 0, sumCacheUs = 0;\\n",
+              r"(?m)^\s*static int diagFrames = 0;\n\s*static int64_t sumInputUs = 0, sumOutputUs = 0, sumReleaseUs = 0, sumRenderUs = 0, sumCacheUs = 0;\n",
               "",
               s,
               count=1
@@ -464,7 +464,7 @@ jobs:
           if n != 1:
               raise SystemExit("Native diagnostic local accumulator anchor mismatch")
 
-          report_pattern = r"(?s)\\s*\\+\\+diagFrames;.*?sumInputUs = sumOutputUs = sumReleaseUs = sumRenderUs = sumCacheUs = 0;\\n"
+          report_pattern = r"(?s)\s*\+\+diagFrames;.*?sumInputUs = sumOutputUs = sumReleaseUs = sumRenderUs = sumCacheUs = 0;\n"
           report = """                    playDiagFrames.fetch_add(1, std::memory_order_relaxed);
                               playDiagInputUs.fetch_add(inputWaitUs, std::memory_order_relaxed);
                               playDiagOutputUs.fetch_add(outputWaitUs, std::memory_order_relaxed);
@@ -472,11 +472,11 @@ jobs:
                               playDiagRenderUs.fetch_add(renderUs, std::memory_order_relaxed);
                               playDiagCacheUs.fetch_add(cacheUs, std::memory_order_relaxed);
           """
-          s, n = re.subn(report_pattern, "\\n" + report, s, count=1)
+          s, n = re.subn(report_pattern, "\n" + report, s, count=1)
           if n != 1:
               raise SystemExit("Native diagnostic accumulator update block mismatch")
 
-          jni_anchor = "JNIEXPORT void JNICALL\\nJava_com_cupcake_scrubengine_NativeScrubEngine_nativeCloseClip"
+          jni_anchor = "JNIEXPORT void JNICALL\nJava_com_cupcake_scrubengine_NativeScrubEngine_nativeCloseClip"
           if s.count(jni_anchor) != 1:
               raise SystemExit("Native diagnostic JNI insertion anchor mismatch")
           jni = """JNIEXPORT jlongArray JNICALL
@@ -502,11 +502,11 @@ jobs:
           cpp.write_text(s)
 
           k = kt.read_text()
-          native_anchor = "    private external fun nativeDestroy(handle: Long)\\n"
+          native_anchor = "    private external fun nativeDestroy(handle: Long)\n"
           if k.count(native_anchor) != 1:
               raise SystemExit("Kotlin native diagnostic declaration anchor mismatch")
-          k = k.replace(native_anchor, native_anchor + "    private external fun nativeGetPlaybackStageStats(handle: Long): LongArray\\n", 1)
-          method_anchor = "    @Suppress(\\"unused\\")\\n    private fun createDecoderSurfaceTexture"
+          k = k.replace(native_anchor, native_anchor + "    private external fun nativeGetPlaybackStageStats(handle: Long): LongArray\n", 1)
+          method_anchor = "    @Suppress(\"unused\")\n    private fun createDecoderSurfaceTexture"
           if k.count(method_anchor) != 1:
               raise SystemExit("Kotlin native diagnostic method insertion anchor mismatch")
           method = """    fun playbackStageDiagnostics(): String {
