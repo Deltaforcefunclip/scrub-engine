@@ -14,6 +14,10 @@ jobs:
   build-debug:
     name: Build debug APK (arm64-v8a)
     runs-on: ubuntu-24.04
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+      PATH: /usr/local/lib/android/sdk/cmdline-tools/16.0/bin:/usr/local/lib/android/sdk/platform-tools:/usr/local/lib/android/sdk/build-tools/36.0.0:${PATH}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
