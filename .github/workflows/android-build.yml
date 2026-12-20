@@ -524,6 +524,57 @@ jobs:
           grep -q 'EGL GLESv2' app/src/main/cpp/CMakeLists.txt
           echo "Original Kotlin/C++ sources and native build configuration are present."
 
+      - name: Throttle nonessential playback UI updates
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p = Path("app/src/main/java/com/cupcake/scrubengine/MainActivity.kt")
+          s = p.read_text()
+          field = "    private var lastPlayStepWallMs = 0L\n"
+          if s.count(field) != 1:
+              raise SystemExit("Playback UI throttle field anchor mismatch")
+          s = s.replace(field, field + "    private var lastPlaybackUiUpdateWallMs = 0L\n", 1)
+          start = s.index("    private fun runNextPlayFrame()")
+          end = s.find("\n    private fun ", start + 1)
+          if end < 0:
+              raise SystemExit("Could not isolate runNextPlayFrame")
+          method = s[start:end]
+          old = """                if (outSourceMs >= 0L) {
+                    val mapped = (activePl.timelineStartMs + (outSourceMs - activePl.clip.sourceInMs))
+                        .coerceIn(activePl.timelineStartMs, activePl.timelineEndMs)
+                    playheadMs = mapped
+                    lastScrubTimelineMs = mapped
+                    timelineView.setPlayheadMs(mapped)
+                    updateTimecode(mapped)
+                    updateOverlayPreview(mapped)
+                }
+"""
+          new = """                if (outSourceMs >= 0L) {
+                    val mapped = (activePl.timelineStartMs + (outSourceMs - activePl.clip.sourceInMs))
+                        .coerceIn(activePl.timelineStartMs, activePl.timelineEndMs)
+                    playheadMs = mapped
+                    lastScrubTimelineMs = mapped
+                    val uiNow = SystemClock.elapsedRealtime()
+                    // Native preview keeps every decoded presentation. Limit only
+                    // timeline/timecode/overlay work to 30Hz to avoid making UI
+                    // bookkeeping the playback clock.
+                    if (uiNow - lastPlaybackUiUpdateWallMs >= 33L || endClip) {
+                        timelineView.setPlayheadMs(mapped)
+                        updateTimecode(mapped)
+                        updateOverlayPreview(mapped)
+                        lastPlaybackUiUpdateWallMs = uiNow
+                    }
+                }
+"""
+          if method.count(old) != 1:
+              raise SystemExit("Playback UI update block mismatch")
+          method = method.replace(old, new, 1)
+          s = s[:start] + method + s[end:]
+          p.write_text(s)
+          print("Playback UI timeline/timecode/overlay refresh limited to 30Hz; native frame presentation remains per-frame.")
+          PY
+
       - name: Build debug APK
         run: |
           gradle --no-daemon --stacktrace assembleDebug
