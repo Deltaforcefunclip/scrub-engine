@@ -287,15 +287,13 @@ jobs:
           main = root / "MainActivity.kt"
           s = main.read_text()
 
-          class_pattern = r"(?m)^class MainActivity[^\\n]*\\{\\n"
-          s, class_count = re.subn(
-              class_pattern,
-              lambda m: m.group(0) + "    private val playbackAudio by lazy { PlaybackAudioController(applicationContext) }\\n",
-              s,
-              count=1
-          )
-          if class_count != 1:
-              raise SystemExit("MainActivity class declaration not found")
+          field_pattern = r"(?m)^(\\s*)private var isPlaying = false\\s*$"
+          def add_audio_field(match):
+              indent = match.group(1)
+              return indent + "private val playbackAudio by lazy { PlaybackAudioController(applicationContext) }\\n" + match.group(0)
+          s, field_count = re.subn(field_pattern, add_audio_field, s, count=1)
+          if field_count != 1:
+              raise SystemExit("Could not find MainActivity playback state field")
 
           stop_pattern = r"(?s)    private fun stopPlayback\\(\\) \\{.*?\\n    \\}"
           stop_replacement = """    private fun stopPlayback() {
