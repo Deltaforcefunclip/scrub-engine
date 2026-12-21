@@ -1942,48 +1942,62 @@ jobs:
         run: |
           python3 - <<'PY'
           from pathlib import Path
+          import re
 
           cpp = Path("app/src/main/cpp/scrub_engine.cpp")
           c = cpp.read_text()
 
-          field = "    std::atomic<int64_t> latestSerial{0};\n"
+          field = "    std::atomic<int64_t> latestSerial{0};\\n"
           if c.count(field) != 1:
               raise SystemExit("Native latestSerial field anchor mismatch")
-          c = c.replace(field, field + "    std::atomic<int64_t> activeStepSerial{-1};\n", 1)
+          c = c.replace(field, field + "    std::atomic<int64_t> activeStepSerial{-1};\\n", 1)
 
-          loop = "              while (loops++ < maxPolls) {\n"
-          if c.count(loop) != 1:
-              raise SystemExit("Decoder polling loop anchor mismatch")
-          c = c.replace(loop, loop + """                  const int64_t activeSerial = activeStepSerial.load(std::memory_order_relaxed);
-                            if (activeSerial >= 0 &&
-                                latestSerial.load(std::memory_order_relaxed) != activeSerial) {
-                                return false;
-                            }
-          """.rstrip() + "\n", 1)
+          # Locate the actual decoder loop by its condition, independent of indentation.
+          loop_pattern = r"(?m)^(\\s*)while \\(loops\\+\\+ < maxPolls\\) \\{\\n"
+          c, loop_count = re.subn(
+              loop_pattern,
+              lambda m: m.group(0) + m.group(1) + "    const int64_t activeSerial = activeStepSerial.load(std::memory_order_relaxed);\\n" +
+                        m.group(1) + "    if (activeSerial >= 0 && latestSerial.load(std::memory_order_relaxed) != activeSerial) return false;\\n",
+              c, count=1
+          )
+          if loop_count != 1:
+              raise SystemExit("Decoder poll loop not found after bounded-poll patch")
 
-          out = "                  if (outIdx >= 0) {\n"
-          if c.count(out) != 1:
-              raise SystemExit("Decoder output dequeue anchor mismatch")
-          c = c.replace(out, out + """                      const int64_t currentSerial = activeStepSerial.load(std::memory_order_relaxed);
-                                if (currentSerial >= 0 &&
-                                    latestSerial.load(std::memory_order_relaxed) != currentSerial) {
-                                    AMediaCodec_releaseOutputBuffer(codec, outIdx, false);
-                                    return false;
-                                }
-          """.rstrip() + "\n", 1)
+          # If cancellation races with dequeue, release that output buffer without rendering it.
+          out_pattern = r"(?m)^(\\s*)if \\(outIdx >= 0\\) \\{\\n"
+          def guard_output(m):
+              indent = m.group(1)
+              return m.group(0) + (
+                  indent + "    const int64_t currentSerial = activeStepSerial.load(std::memory_order_relaxed);\\n" +
+                  indent + "    if (currentSerial >= 0 && latestSerial.load(std::memory_order_relaxed) != currentSerial) {\\n" +
+                  indent + "        AMediaCodec_releaseOutputBuffer(codec, outIdx, false);\\n" +
+                  indent + "        return false;\\n" +
+                  indent + "    }\\n"
+              )
+          c, out_count = re.subn(out_pattern, guard_output, c, count=1)
+          if out_count != 1:
+              raise SystemExit("Decoder output dequeue block not found")
 
-          step = "Java_com_cupcake_scrubengine_NativeScrubEngine_nativeStepFrame(\n    JNIEnv* env, jobject, jlong handle, jint direction, jlongArray outStats) {"
-          if c.count(step) != 1:
-              raise SystemExit("nativeStepFrame entry anchor mismatch")
-          c = c.replace(step, step + """
-              eng->activeStepSerial.store(eng->latestSerial.load(std::memory_order_relaxed),
-                                          std::memory_order_relaxed);
-          """, 1)
+          # Snapshot the request generation only after the native handle is validated.
+          step_start = c.index("Java_com_cupcake_scrubengine_NativeScrubEngine_nativeStepFrame(")
+          step_end = c.find("\\nJNIEXPORT ", step_start + 1)
+          if step_end < 0:
+              step_end = len(c)
+          step_body = c[step_start:step_end]
+          valid = "    if (!eng || !eng->codec || !eng->extractor || !eng->window) return JNI_FALSE;\\n"
+          if step_body.count(valid) != 1:
+              raise SystemExit("nativeStepFrame validated-handle anchor mismatch")
+          step_body = step_body.replace(
+              valid,
+              valid + "    eng->activeStepSerial.store(eng->latestSerial.load(std::memory_order_relaxed), std::memory_order_relaxed);\\n",
+              1
+          )
+          c = c[:step_start] + step_body + c[step_end:]
           cpp.write_text(c)
 
           native = Path("app/src/main/java/com/cupcake/scrubengine/NativeScrubEngine.kt")
           n = native.read_text()
-          cancel_anchor = "    private fun cancelPendingScrub() {\n"
+          cancel_anchor = "    private fun cancelPendingScrub() {\\n"
           if n.count(cancel_anchor) != 1:
               raise SystemExit("cancelPendingScrub anchor mismatch")
           n = n.replace(cancel_anchor, """    fun cancelInFlightFrame() {
@@ -1995,13 +2009,12 @@ jobs:
 
           main = Path("app/src/main/java/com/cupcake/scrubengine/MainActivity.kt")
           a = main.read_text()
-          stop = "    private fun stopPlayback() {\n"
+          stop = "    private fun stopPlayback() {\\n"
           if a.count(stop) != 1:
               raise SystemExit("stopPlayback entry anchor mismatch")
-          a = a.replace(stop, stop + """        engine?.cancelInFlightFrame()
-          """, 1)
+          a = a.replace(stop, stop + "        engine?.cancelInFlightFrame()\\n", 1)
           main.write_text(a)
-          print("Pause and new scrub requests now invalidate active decoder work; stale output is released without rendering.")
+          print("Pause and new scrub requests now invalidate active decoder work; stale output buffers are released without rendering.")
           PY
 
       - name: Build debug APK
