@@ -1369,6 +1369,79 @@ jobs:
           print("Throttled playback HUD formatting and diagnostic indicator to 30Hz; per-frame diagnostics remain intact.")
           PY
 
+      - name: Make playback decoder polling incremental
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          cpp = Path("app/src/main/cpp/scrub_engine.cpp")
+          s = cpp.read_text()
+          if s.count("while (decodedFrames < 4)") != 1:
+              raise SystemExit("Playback outer poll bound anchor mismatch")
+          s = s.replace("while (decodedFrames < 4)", "while (decodedFrames < 1)", 1)
+          old_call = "env, true, &candidatePts, &frameEos, true, -1, playTargetUs, 4, 0);"
+          if s.count(old_call) != 1:
+              raise SystemExit("Playback inner poll bound anchor mismatch")
+          s = s.replace(old_call, "env, true, &candidatePts, &frameEos, true, -1, playTargetUs, 1, 0);", 1)
+
+          old_clock = """                  const int64_t tickUs = nowUs();
+                  const int64_t elapsedUs = eng->lastPlayWallUs > 0
+                      ? std::max<int64_t>(eng->frameDeltaUs, tickUs - eng->lastPlayWallUs)
+                      : eng->frameDeltaUs;
+                  eng->lastPlayWallUs = tickUs;
+                  const int64_t playTargetUs = eng->lastPtsUs >= 0
+                      ? eng->lastPtsUs + elapsedUs : -1;"""
+          new_clock = """                  const int64_t tickUs = nowUs();
+                  if (eng->lastPlayWallUs <= 0) eng->lastPlayWallUs = tickUs;
+                  const int64_t elapsedUs = std::max<int64_t>(
+                      eng->frameDeltaUs, tickUs - eng->lastPlayWallUs);
+                  const int64_t playTargetUs = eng->lastPtsUs >= 0
+                      ? eng->lastPtsUs + elapsedUs : -1;"""
+          if s.count(old_clock) != 1:
+              raise SystemExit("Playback wall-clock anchor mismatch")
+          s = s.replace(old_clock, new_clock, 1)
+
+          old_success = """                  if (!ok && pts >= 0) {
+                      eng->renderOesToScreen(env);
+                      ok = true;
+                  }
+              } else {"""
+          new_success = """                  if (!ok && pts >= 0) {
+                      eng->renderOesToScreen(env);
+                      ok = true;
+                  }
+                  if (ok) eng->lastPlayWallUs = tickUs;
+              } else {"""
+          if s.count(old_success) != 1:
+              raise SystemExit("Playback successful-frame clock anchor mismatch")
+          s = s.replace(old_success, new_success, 1)
+          cpp.write_text(s)
+
+          main = Path("app/src/main/java/com/cupcake/scrubengine/MainActivity.kt")
+          a = main.read_text()
+          start = a.index("    private fun runNextPlayFrame()")
+          end = a.find("\\n    private fun ", start + 1)
+          if end < 0:
+              raise SystemExit("Could not isolate playback callback")
+          method = a[start:end]
+          old = """                if (!isPlaying) return@stepFrameInClip
+                val outSourceMs = res.renderedPtsMs"""
+          new = """                if (!isPlaying) return@stepFrameInClip
+                // A single non-blocking decoder poll may only feed input and have
+                // no output ready yet. Retry asynchronously instead of stopping.
+                if (!res.success && !res.isEos && res.renderedPtsMs < 0L) {
+                    handler.postDelayed(playRunnable, 2L)
+                    return@stepFrameInClip
+                }
+                val outSourceMs = res.renderedPtsMs"""
+          if method.count(old) != 1:
+              raise SystemExit("Transient no-output retry anchor mismatch")
+          method = method.replace(old, new, 1)
+          main.write_text(a[:start] + method + a[end:])
+          print("Playback now performs one non-blocking decoder poll per worker call and retries transient no-output ticks asynchronously.")
+          PY
+
       - name: Build debug APK
         run: |
           gradle --no-daemon --stacktrace assembleDebug
