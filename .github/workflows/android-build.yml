@@ -1046,9 +1046,21 @@ jobs:
 
           # Instrument only decodeNextFrame; no extra codec polling is introduced.
           fn_start = s.index("    bool decodeNextFrame(")
-          fn_end = s.find("\n    void destroy", fn_start)
+          brace_start = s.find("{", fn_start)
+          if brace_start < 0:
+              raise SystemExit("Could not find decodeNextFrame opening brace")
+          depth = 0
+          fn_end = -1
+          for pos in range(brace_start, len(s)):
+              if s[pos] == "{":
+                  depth += 1
+              elif s[pos] == "}":
+                  depth -= 1
+                  if depth == 0:
+                      fn_end = pos + 1
+                      break
           if fn_end < 0:
-              raise SystemExit("Could not isolate decodeNextFrame")
+              raise SystemExit("Could not balance decodeNextFrame braces")
           body = s[fn_start:fn_end]
 
           replacements = [
