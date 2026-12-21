@@ -1257,9 +1257,9 @@ jobs:
           if ns.count(anchor)!=1: raise SystemExit("Kotlin stats mapping mismatch")
           native.write_text(ns.replace(anchor,mp,1))
           main=root/"MainActivity.kt"; a=main.read_text()
-          anchor="val decoderCacheCopyMs: Float,"
+          anchor="val decoderCacheCopyMs: Float"
           if a.count(anchor)!=1: raise SystemExit("PipelineEvent fields mismatch")
-          a=a.replace(anchor,anchor+"\n"+"".join("                      val "+p+": "+t+",\n" for p,t in props).rstrip(",\n"),1)
+          a=a.replace(anchor,anchor+",\n"+"".join("                      val "+p+": "+t+",\n" for p,t in props).rstrip(",\n"),1)
           anchor="decoderExtractorAdvanceMs: Float, decoderCacheCopyMs: Float"
           if a.count(anchor)!=1: raise SystemExit("recordPipeline signature mismatch")
           a=a.replace(anchor,anchor+",\n                      "+", ".join(p+": "+t for p,t in props),1)
