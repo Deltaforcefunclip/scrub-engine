@@ -1938,6 +1938,109 @@ jobs:
           grep -q 'diagLastQueuedPtsUs' app/src/main/cpp/scrub_engine.cpp
           echo "Decoder queue-state instrumentation validated."
 
+      - name: Cancel stale decoder work on pause and scrub
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          cpp = Path("app/src/main/cpp/scrub_engine.cpp")
+          c = cpp.read_text()
+
+          field = "    std::atomic<int64_t> latestSerial{0};\\n"
+          if c.count(field) != 1:
+              raise SystemExit("Native cancellation serial field anchor mismatch")
+          c = c.replace(field, field + "    std::atomic<int64_t> activeStepSerial{-1};\\n", 1)
+
+          sig = "                         int64_t inputWaitUs = 2000) {"
+          if c.count(sig) != 1:
+              raise SystemExit("Decoder cancellation signature anchor mismatch")
+          c = c.replace(sig, "                         int64_t inputWaitUs = 2000) {", 1)
+
+          loop = "              while (loops++ < maxPolls) {\\n"
+          if c.count(loop) != 1:
+              raise SystemExit("Decoder cancellation loop anchor mismatch")
+          c = c.replace(loop, loop + """                  const int64_t activeSerial = activeStepSerial.load(std::memory_order_relaxed);
+                            if (activeSerial >= 0 &&
+                                latestSerial.load(std::memory_order_relaxed) != activeSerial) {
+                                return false;
+                            }
+          """.rstrip(), 1)
+
+          out = "                  if (outIdx >= 0) {\\n"
+          if c.count(out) != 1:
+              raise SystemExit("Decoder output cancellation anchor mismatch")
+          c = c.replace(out, out + """                      const int64_t currentSerial = activeStepSerial.load(std::memory_order_relaxed);
+                                if (currentSerial >= 0 &&
+                                    latestSerial.load(std::memory_order_relaxed) != currentSerial) {
+                                    AMediaCodec_releaseOutputBuffer(codec, outIdx, false);
+                                    return false;
+                                }
+          """.rstrip(), 1)
+
+          native_scrub = "    int64_t t0 = nowUs();\\n    jlong stats[9] = {-1, 0, 0, 0, 0, 0, 0, 0, (jlong)eng->frameCache.size()};"
+          if c.count(native_scrub) != 1:
+              raise SystemExit("Native scrub reset cancellation anchor mismatch")
+          c = c.replace(native_scrub, "    eng->activeStepSerial.store(-1, std::memory_order_relaxed);\\n" + native_scrub, 1)
+
+          step_sig = "Java_com_cupcake_scrubengine_NativeScrubEngine_nativeStepFrame(\\n    JNIEnv* env, jobject, jlong handle, jint direction, jlongArray outStats) {"
+          if c.count(step_sig) != 1:
+              raise SystemExit("Native step cancellation entry anchor mismatch")
+          c = c.replace(step_sig, step_sig + """\\n    // Snapshot the operation generation. Pause/scrub updates latestSerial from the
+                    // UI thread; decoder polling observes the mismatch and abandons stale output.
+                    eng->activeStepSerial.store(eng->latestSerial.load(std::memory_order_relaxed),
+                                                std::memory_order_relaxed);""", 1)
+          cpp.write_text(c)
+
+          native = Path("app/src/main/java/com/cupcake/scrubengine/NativeScrubEngine.kt")
+          n = native.read_text()
+          cancel_anchor = "    private fun cancelPendingScrub() {\\n"
+          if n.count(cancel_anchor) != 1:
+              raise SystemExit("Kotlin cancel method anchor mismatch")
+          n = n.replace(cancel_anchor, """    fun cancelInFlightFrame() {
+                    cancelPendingScrub()
+                }
+
+          """ + cancel_anchor, 1)
+          native.write_text(n)
+
+          main = Path("app/src/main/java/com/cupcake/scrubengine/MainActivity.kt")
+          a = main.read_text()
+          state = "    private var isPlaying = false\\n"
+          if a.count(state) != 1:
+              raise SystemExit("Playback generation state anchor mismatch")
+          a = a.replace(state, state + "    private var playbackGeneration = 0L\\n", 1)
+
+          start = "        isPlaying = true\\n"
+          if a.count(start) != 1:
+              raise SystemExit("Playback generation start anchor mismatch")
+          a = a.replace(start, "        playbackGeneration++\\n" + start, 1)
+
+          stop = "    private fun stopPlayback() {\\n        if (!isPlaying) return\\n        isPlaying = false\\n"
+          if a.count(stop) != 1:
+              raise SystemExit("Playback generation stop anchor mismatch")
+          a = a.replace(stop, """    private fun stopPlayback() {
+                    if (!isPlaying) return
+                    isPlaying = false
+                    playbackGeneration++
+                    engine?.cancelInFlightFrame()
+          """.rstrip(), 1)
+
+          run = "        val stepStartWall = SystemClock.elapsedRealtime()\\n\\n        eng.stepFrameInClip("
+          if a.count(run) != 1:
+              raise SystemExit("Playback callback generation anchor mismatch")
+          a = a.replace(run, """        val stepStartWall = SystemClock.elapsedRealtime()
+                    val requestGeneration = playbackGeneration
+
+                    eng.stepFrameInClip(""", 1)
+
+          callback = "                if (!isPlaying) return@stepFrameInClip\\n"
+          if a.count(callback) != 1:
+              raise SystemExit("Playback stale callback guard anchor mismatch")
+          a = a.replace(callback, "                if (!isPlaying || requestGeneration != playbackGeneration) return@stepFrameInClip\\n", 1)
+          main.write_text(a)
+          print("Pause/scrub now invalidates in-flight decoder generations; stale output is released without rendering.")
+          PY
+
       - name: Build debug APK
         run: |
           gradle --no-daemon --stacktrace assembleDebug
