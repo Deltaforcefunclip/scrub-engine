@@ -2014,6 +2014,69 @@ jobs:
           print("Pause and new scrub requests now invalidate active decoder work; stale output buffers are released without rendering.")
           PY
 
+      - name: Flush decoder queue only when an active frame was cancelled
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          cpp = Path("app/src/main/cpp/scrub_engine.cpp")
+          s = cpp.read_text()
+
+          field = "    std::atomic<int64_t> activeStepSerial{-1};\\n"
+          if s.count(field) != 1:
+              raise SystemExit("Active decoder serial field anchor mismatch")
+          s = s.replace(
+              field,
+              field + "    std::atomic<bool> stepInFlight{false};\\n"
+                    "    std::atomic<bool> decoderFlushPending{false};\\n",
+              1
+          )
+
+          update = "    if (eng) eng->latestSerial.store(serial);\\n"
+          if s.count(update) != 1:
+              raise SystemExit("Latest serial update anchor mismatch")
+          s = s.replace(
+              update,
+              """    if (eng) {
+                      if (eng->stepInFlight.load(std::memory_order_acquire) &&
+                          eng->activeStepSerial.load(std::memory_order_relaxed) != serial) {
+                          eng->decoderFlushPending.store(true, std::memory_order_release);
+                      }
+                      eng->latestSerial.store(serial, std::memory_order_release);
+                  }
+          """.rstrip() + "\\n",
+              1
+          )
+
+          valid = "    if (!eng || !eng->codec || !eng->extractor || !eng->window) return JNI_FALSE;\\n"
+          if s.count(valid) != 1:
+              raise SystemExit("nativeStepFrame entry anchor mismatch")
+          flight = """    eng->stepInFlight.store(true, std::memory_order_release);
+              eng->activeStepSerial.store(eng->latestSerial.load(std::memory_order_acquire), std::memory_order_relaxed);
+              struct StepFlightGuard {
+                  NativeScrubEngine* engine;
+                  ~StepFlightGuard() { engine->stepInFlight.store(false, std::memory_order_release); }
+              } stepFlightGuard{eng};
+          """
+          s = s.replace(valid, valid + flight, 1)
+
+          fast = "    bool fastPlay = (direction == 2);\\n"
+          if s.count(fast) != 1:
+              raise SystemExit("Fast playback mode anchor mismatch")
+          flush = """    if (fastPlay && eng->decoderFlushPending.exchange(false, std::memory_order_acq_rel)) {
+                      const int64_t resumeTarget = std::max<int64_t>(0, eng->lastPtsUs + eng->frameDeltaUs);
+                      AMediaExtractor_seekTo(eng->extractor, resumeTarget, AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC);
+                      AMediaCodec_flush(eng->codec);
+                      eng->inputEos = false;
+                      eng->outputEos = false;
+                      eng->lastPlayWallUs = 0;
+                  }
+          """
+          s = s.replace(fast, fast + flush, 1)
+          cpp.write_text(s)
+          print("A pause/scrub cancellation during an active native frame now marks the codec queue for a safe flush on the next playback call; ordinary frame calls do not flush.")
+          PY
+
       - name: Build debug APK
         run: |
           gradle --no-daemon --stacktrace assembleDebug
