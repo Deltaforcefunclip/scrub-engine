@@ -1687,6 +1687,54 @@ jobs:
           print("Restored a bounded 1ms MediaCodec output wait and capped transient resume retries to 60 (about 240ms).")
           PY
 
+      - name: Drain decoder output before feeding new input
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path("app/src/main/cpp/scrub_engine.cpp")
+          s = p.read_text()
+          start = s.index("    bool decodeNextFrame(")
+          end = s.find("\n    void destroy(JNIEnv* env)", start)
+          if end < 0:
+              raise SystemExit("Could not isolate decodeNextFrame")
+
+          body = s[start:end]
+          feed_token = "if (!inputEos) {"
+          output_token = "if (outIdx >= 0) {"
+          if body.count(feed_token) != 1 or body.count(output_token) != 1:
+              raise SystemExit("Decoder feed/output block anchors mismatch")
+
+          def block_end(text, opening):
+              brace = text.find("{", opening)
+              if brace < 0:
+                  raise SystemExit("Missing block opening brace")
+              depth = 0
+              for i in range(brace, len(text)):
+                  if text[i] == "{":
+                      depth += 1
+                  elif text[i] == "}":
+                      depth -= 1
+                      if depth == 0:
+                          return i + 1
+              raise SystemExit("Unbalanced decoder block")
+
+          feed_start = body.index(feed_token)
+          feed_end = block_end(body, feed_start)
+          feed_block = body[feed_start:feed_end]
+          body = body[:feed_start] + body[feed_end:]
+
+          output_start = body.index(output_token)
+          output_end = block_end(body, output_start)
+          # Consume already-produced output first. Only submit another compressed
+          # sample when no output buffer was available on this polling pass.
+          body = body[:output_end] + "\n            " + feed_block.strip() + body[output_end:]
+
+          s = s[:start] + body + s[end:]
+          p.write_text(s)
+          print("Decoder now drains available output before queueing more compressed input, avoiding input-side backpressure after long pauses.")
+          PY
+
       - name: Build debug APK
         run: |
           gradle --no-daemon --stacktrace assembleDebug
