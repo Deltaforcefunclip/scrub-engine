@@ -1032,15 +1032,16 @@ jobs:
           event_indent = event_match.group(1)
           event_replacement = event_indent + "val callbackWaitMs: Float,\n" + event_indent + "val decoderInputWaitMs: Float,\n" + event_indent + "val decoderOutputWaitMs: Float,\n" + event_indent + "val decoderReleaseMs: Float,\n" + event_indent + "val decoderRenderMs: Float,\n" + event_indent + "val decoderOutputTimeouts: Int"
           ms = ms[:event_match.start()] + event_replacement + ms[event_match.end():]
-          call_old = "                          callbackWaitMs\n"
+          call_old = "                    callbackWaitMs = res.mainCallbackWaitMs\n                )\n"
           if ms.count(call_old) != 1:
               raise SystemExit("PipelineEvent constructor anchor mismatch")
-          ms = ms.replace(call_old, """                          callbackWaitMs,
-                                      res.decoderInputWaitMs,
-                                      res.decoderOutputWaitMs,
-                                      res.decoderReleaseMs,
-                                      res.decoderRenderMs,
-                                      res.decoderOutputTimeouts
+          ms = ms.replace(call_old, """                    callbackWaitMs = res.mainCallbackWaitMs,
+                    decoderInputWaitMs = res.decoderInputWaitMs,
+                    decoderOutputWaitMs = res.decoderOutputWaitMs,
+                    decoderReleaseMs = res.decoderReleaseMs,
+                    decoderRenderMs = res.decoderRenderMs,
+                    decoderOutputTimeouts = res.decoderOutputTimeouts
+                )
           """, 1)
           report_anchor = '                          stage("Main callback wait", pipelineSnap.map { it.callbackWaitMs })\n'
           if ms.count(report_anchor) != 1:
