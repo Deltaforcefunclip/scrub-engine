@@ -2231,7 +2231,7 @@ jobs:
                   eng->diagResumeTargetUs = resumeTarget;
                   eng->diagResumeFirstOutputPtsUs = -1;""", 1)
 
-          fail = "                  if (!resumeReady) {"
+          fail = "if (!resumeReady) {"
           if s.count(fail) != 1:
               raise SystemExit("Resume failure counter anchor mismatch")
           s = s.replace(fail, fail + """
