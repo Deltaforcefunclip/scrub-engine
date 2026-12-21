@@ -85,3 +85,26 @@ Rencana koreksi: ukur waktu decode, render, dan presentasi secara terpisah; guna
 - Pause/resume latency reported separately from steady-state playback.
 - Reverse cache hit behavior, GOP refill duration, and image orientation remain regression-tested.
 
+## Playback retest — Build #104 (2026-12-21)
+
+### Device and workload
+- INFINIX X6873, Android 16 / SDK 36, arm64-v8a; 1080x1080 at 60 fps.
+- PLAY_FRAME: 400 samples; average 16.8 ms, p95 24.1 ms, maximum 696.7 ms; 182 late samples (45.5%).
+- Native call wall: average 16.9 ms, p95 24.1 ms; Kotlin worker queue: average 0.4 ms.
+- Decoder stage averages: input wait 3.1 ms; output wait 2.2 ms; output release 1.9 ms; OES render 3.0 ms; input-buffer lookup 0.7 ms; sample read 0.1 ms; queue input 4.2 ms; extractor advance 1.6 ms.
+- Output dequeue timeout count: 149.
+- Main callback wait: average 8.1 ms, p95 16.0 ms.
+- Two pause/resume sessions: first frame after resume 707.3 ms and 612.4 ms; native portions 696.7 ms and 599.7 ms.
+
+### Interpretation
+1. Steady-state native average improved from 32.6 ms in Build #103 to 16.9 ms in Build #104's reported run, approaching the 16.7 ms frame budget. Build #104 was a documentation-only rebuild relative to the playback code, so this difference is treated as run-to-run/device-state variation, not a code improvement.
+2. The late ratio is still high at 45.5%, and p95 remains 24.1 ms. The average alone does not demonstrate stable 60 fps.
+3. Kotlin worker queue remains negligible. Main callback wait (8.1 ms average, 16.0 ms p95) is now a meaningful contributor. The callback performs preview layout checks, HUD string formatting, timeline/timecode/overlay updates, diagnostics, and view invalidation.
+4. Decoder output timeouts increased to 149. This is a count of poll results, not 149 lost frames; it should be correlated with individual-call timing before changing codec wait policy.
+5. Resume first-frame stalls remain a separate issue (roughly 0.6–0.7 seconds).
+
+### Build #105 change
+- Keep per-frame playhead state and diagnostic sample recording intact.
+- Move preview aspect/layout work, live HUD formatting, and diagnostic-dot invalidation into the existing 30 Hz UI update gate. This reduces avoidable main-thread work without changing native decode, frame selection, reverse cache, or SurfaceTexture orientation.
+- This is intentionally a small, reversible optimization. Validate callback wait, p95, late ratio, clip switching, and preview aspect on the next device run before attempting a decoder-pump redesign.
+
