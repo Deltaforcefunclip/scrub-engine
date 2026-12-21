@@ -1063,16 +1063,32 @@ jobs:
               raise SystemExit("PipelineEvent collector constructor anchor mismatch")
           ms = ms.replace(construct_old, construct_new, 1)
 
-          # Match the report line independent of indentation in the restored source.
-          report_matches = list(re.finditer(r'(?m)^(\\s*)stage\\("Main callback wait", pipelineSnap\\.map \\{ it\\.callbackWaitMs \\}\\)\\s*          ms = ms.replace("res.mainCallbackWaitMs\n", "res.mainCallbackWaitMs\n", 1)
-          ms = ms.replace("                    nativeReportedMs = res.decodeMs,\n                    callbackWaitMs = res.mainCallbackWaitMs\n", """                    nativeReportedMs = res.decodeMs,
-                                  callbackWaitMs = res.mainCallbackWaitMs,
-                                  decoderInputWaitMs = res.decoderInputWaitMs,
-                                  decoderOutputWaitMs = res.decoderOutputWaitMs,
-                                  decoderReleaseMs = res.decoderReleaseMs,
-                                  decoderRenderMs = res.decoderRenderMs,
-                                  decoderOutputTimeouts = res.decoderOutputTimeouts
-          """, 1)
+          # Insert decoder stages before the callback stage, preserving source indentation.
+          report_anchor = 'stage("Main callback wait", pipelineSnap.map { it.callbackWaitMs })'
+          if ms.count(report_anchor) != 1:
+              raise SystemExit("Pipeline report decoder insertion anchor mismatch")
+          report = """stage("Decoder input wait", pipelineSnap.map { it.decoderInputWaitMs })
+                          stage("Decoder output wait", pipelineSnap.map { it.decoderOutputWaitMs })
+                          stage("Output release", pipelineSnap.map { it.decoderReleaseMs })
+                          stage("OES render", pipelineSnap.map { it.decoderRenderMs })
+                          sb.appendLine("  Output timeout count total: ${pipelineSnap.sumOf { it.decoderOutputTimeouts }}")
+          """
+          ms = ms.replace(report_anchor, report + report_anchor, 1)
+
+          call_anchor = """                    nativeReportedMs = res.decodeMs,
+                    callbackWaitMs = res.mainCallbackWaitMs
+          """
+          call_replacement = """                    nativeReportedMs = res.decodeMs,
+                    callbackWaitMs = res.mainCallbackWaitMs,
+                    decoderInputWaitMs = res.decoderInputWaitMs,
+                    decoderOutputWaitMs = res.decoderOutputWaitMs,
+                    decoderReleaseMs = res.decoderReleaseMs,
+                    decoderRenderMs = res.decoderRenderMs,
+                    decoderOutputTimeouts = res.decoderOutputTimeouts
+          """
+          if ms.count(call_anchor) != 1:
+              raise SystemExit("Pipeline record call decoder argument anchor mismatch")
+          ms = ms.replace(call_anchor, call_replacement, 1)
           main.write_text(ms)
           print("Added per-call native decoder wait/release/render metrics to playback diagnostics.")
           PY
