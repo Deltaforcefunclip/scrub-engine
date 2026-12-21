@@ -1028,7 +1028,7 @@ jobs:
           event_anchor = "                      val callbackWaitMs: Float\n"
           if ms.count(event_anchor) != 1:
               raise SystemExit("PipelineEvent decoder fields anchor mismatch")
-          ms = ms.replace(event_anchor, event_anchor + """                      , val decoderInputWaitMs: Float,
+          ms = ms.replace(event_anchor, event_anchor.replace("callbackWaitMs: Float", "callbackWaitMs: Float,") + """                          val decoderInputWaitMs: Float,
                           val decoderOutputWaitMs: Float,
                           val decoderReleaseMs: Float,
                           val decoderRenderMs: Float,
