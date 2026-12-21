@@ -1422,7 +1422,7 @@ jobs:
           main = Path("app/src/main/java/com/cupcake/scrubengine/MainActivity.kt")
           a = main.read_text()
           start = a.index("    private fun runNextPlayFrame()")
-          end = a.find("\\n    private fun ", start + 1)
+          end = a.find("\n    private fun ", start + 1)
           if end < 0:
               raise SystemExit("Could not isolate playback callback")
           method = a[start:end]
