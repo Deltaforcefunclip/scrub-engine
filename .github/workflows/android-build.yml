@@ -977,7 +977,7 @@ jobs:
           body = s[fn_start:fn_end]
 
           replacements = [
-              ("AMediaCodec_dequeueInputBuffer(codec, 2000);",
+              ("AMediaCodec_dequeueInputBuffer(codec, inputWaitUs);",
                lambda indent, line: indent + "const int64_t inputWaitStartUs = nowUs();\n" + line + "\n" + indent + "diagInputWaitUs += nowUs() - inputWaitStartUs;",
                "input dequeue"),
               ("AMediaCodec_dequeueOutputBuffer(codec, &info, 1000);",
