@@ -2044,18 +2044,26 @@ jobs:
           )
           s = s.replace(update, replacement, 1)
 
-          valid = "    if (!eng || !eng->codec || !eng->extractor || !eng->window) return JNI_FALSE;" + nl
-          if s.count(valid) != 1:
-              raise SystemExit("nativeStepFrame entry anchor mismatch")
+          fn_pos = s.find("Java_com_cupcake_scrubengine_NativeScrubEngine_nativeStepFrame(")
+          if fn_pos < 0:
+              raise SystemExit("nativeStepFrame JNI function not found")
+          valid_text = "if (!eng || !eng->codec || !eng->extractor || !eng->window) return JNI_FALSE;"
+          valid_pos = s.find(valid_text, fn_pos)
+          if valid_pos < 0:
+              raise SystemExit("nativeStepFrame validation anchor mismatch")
+          line_end = s.find(nl, valid_pos)
+          if line_end < 0:
+              raise SystemExit("nativeStepFrame validation line malformed")
           flight = (
+              nl +
               "    eng->stepInFlight.store(true, std::memory_order_release);" + nl +
               "    eng->activeStepSerial.store(eng->latestSerial.load(std::memory_order_acquire), std::memory_order_relaxed);" + nl +
               "    struct StepFlightGuard {" + nl +
               "        NativeScrubEngine* engine;" + nl +
               "        ~StepFlightGuard() { engine->stepInFlight.store(false, std::memory_order_release); }" + nl +
-              "    } stepFlightGuard{eng};" + nl
+              "    } stepFlightGuard{eng};"
           )
-          s = s.replace(valid, valid + flight, 1)
+          s = s[:line_end] + flight + s[line_end:]
 
           fast = "    bool fastPlay = (direction == 2);" + nl
           if s.count(fast) != 1:
