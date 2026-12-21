@@ -397,6 +397,83 @@ jobs:
           p.write_text(s)
           print("Reduced decoder output dequeue wait from 8ms to 1ms.")
           PY
+
+          # Drain ready decoder output before feeding another compressed sample.
+          # Feeding first can block behind a full output queue and inflate queueInput
+          # time on the playback thread. Keep the same bounded poll and wait budgets.
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p = Path("app/src/main/cpp/scrub_engine.cpp")
+          s = p.read_text()
+          pattern = r"(?s)    bool decodeNextFrame\\(.*?\\n    }\\n\\n    void destroy"
+          replacement = """    bool decodeNextFrame(JNIEnv* env, bool skipCacheCopy, int64_t* outPtsUs, bool* outEos,
+                         bool present = true, int64_t cacheFromUs = -1,
+                         int64_t presentAtOrAfterUs = -1, int maxPolls = 250,
+                         int64_t inputWaitUs = 2000) {
+              if (!codec || !extractor) return false;
+              AMediaCodecBufferInfo info;
+              int loops = 0;
+              while (loops++ < maxPolls) {
+                  // Always release an available output before queuing more input.
+                  ssize_t outIdx = AMediaCodec_dequeueOutputBuffer(codec, &info, 1000);
+                  if (outIdx >= 0) {
+                      if (info.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM) {
+                          outputEos = true;
+                          *outEos = true;
+                      }
+                      bool render = info.size > 0 &&
+                          (presentAtOrAfterUs < 0 ||
+                           info.presentationTimeUs + frameDeltaUs / 2 >= presentAtOrAfterUs);
+                      AMediaCodec_releaseOutputBuffer(codec, outIdx, render);
+                      if (render) {
+                          *outPtsUs = info.presentationTimeUs;
+                          lastPtsUs = info.presentationTimeUs;
+                          if (present) {
+                              renderOesToScreen(env);
+                          } else {
+                              env->CallVoidMethod(surfaceTextureObj, midUpdateTexImage);
+                              updateSurfaceTextureMatrix(env);
+                          }
+                          if (!skipCacheCopy &&
+                              (cacheFromUs < 0 || info.presentationTimeUs >= cacheFromUs)) {
+                              storeCurrentOesInCache(info.presentationTimeUs);
+                          }
+                          return true;
+                      }
+                      if (outputEos) return false;
+                      continue;
+                  }
+
+                  if (!inputEos) {
+                      ssize_t inIdx = AMediaCodec_dequeueInputBuffer(codec, inputWaitUs);
+                      if (inIdx >= 0) {
+                          size_t bufSize = 0;
+                          uint8_t* buf = AMediaCodec_getInputBuffer(codec, inIdx, &bufSize);
+                          ssize_t sampleSize = AMediaExtractor_readSampleData(extractor, buf, bufSize);
+                          if (sampleSize < 0) {
+                              AMediaCodec_queueInputBuffer(
+                                  codec, inIdx, 0, 0, 0,
+                                  AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM);
+                              inputEos = true;
+                          } else {
+                              int64_t pts = AMediaExtractor_getSampleTime(extractor);
+                              AMediaCodec_queueInputBuffer(codec, inIdx, 0, sampleSize, pts, 0);
+                              AMediaExtractor_advance(extractor);
+                          }
+                      }
+                  }
+              }
+              return false;
+          }
+
+          void destroy"""
+          s, count = re.subn(pattern, lambda m: replacement, s, count=1)
+          if count != 1:
+              raise SystemExit("Output-first decoder function replacement mismatch")
+          p.write_text(s)
+          print("Decoder now drains ready output before feeding additional input.")
+          PY
           # Native stage bridge is temporarily omitted: the previous generated C++ patch
           # inserted declarations at an unsafe class boundary. Keep the known-good native
           # playback source intact; diagnostic bridge will be reintroduced with a dedicated
