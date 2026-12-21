@@ -1385,7 +1385,7 @@ jobs:
               raise SystemExit("Playback inner poll bound anchor mismatch")
           s = s.replace(old_call, "env, true, &candidatePts, &frameEos, true, -1, playTargetUs, 1, 0);", 1)
 
-          clock_pattern = r"(?s)([ ]*)const int64_t tickUs = nowUs\\(\\);.*?([ ]*)const int64_t playTargetUs = eng->lastPtsUs >= 0\\s*\\? eng->lastPtsUs \\+ elapsedUs : -1;"
+          clock_pattern = r"(?s)([ ]*)const int64_t tickUs = nowUs\(\);.*?([ ]*)const int64_t playTargetUs = eng->lastPtsUs >= 0\s*\? eng->lastPtsUs \+ elapsedUs : -1;"
           clock_replacement = """\\1const int64_t tickUs = nowUs();
           if (eng->lastPlayWallUs <= 0) eng->lastPlayWallUs = tickUs;
           const int64_t elapsedUs = std::max<int64_t>(
@@ -1396,7 +1396,7 @@ jobs:
           if clock_count != 1:
               raise SystemExit("Playback wall-clock block regex mismatch")
 
-          success_pattern = r"(?s)([ ]*)if \\(!ok && pts >= 0\\) \\{.*?\\n([ ]*)\\}\\s*\\n([ ]*)\\} else \\{"
+          success_pattern = r"(?s)([ ]*)if \(!ok && pts >= 0\) \{.*?\n([ ]*)\}\s*\n([ ]*)\} else \{"
           def add_success_clock(m):
               indent, close_indent, else_indent = m.groups()
               block = m.group(0)
