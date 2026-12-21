@@ -908,6 +908,11 @@ jobs:
               int64_t diagReleaseUs = 0;
               int64_t diagRenderUs = 0;
               int32_t diagOutputTimeouts = 0;
+              int64_t diagInputBufferUs = 0;
+              int64_t diagSampleReadUs = 0;
+              int64_t diagQueueInputUs = 0;
+              int64_t diagExtractorAdvanceUs = 0;
+              int64_t diagCacheCopyUs = 0;
           """
           s = s.replace(field_anchor, field_anchor + fields, 1)
 
@@ -942,6 +947,36 @@ jobs:
               indent = line[:len(line) - len(line.lstrip())]
               lines[i:i+1] = make_lines(indent, line).split("\n")
           body = "\n".join(lines) + ("\n" if body.endswith("\n") else "")
+          extra = [
+              ("AMediaCodec_getInputBuffer(codec, inIdx, &bufSize);", "diagInputBufferUs"),
+              ("AMediaExtractor_readSampleData(extractor, buf, bufSize);", "diagSampleReadUs"),
+              ("AMediaExtractor_advance(extractor);", "diagExtractorAdvanceUs"),
+              ("storeCurrentOesInCache(info.presentationTimeUs);", "diagCacheCopyUs")
+          ]
+          for token, counter in extra:
+              hits = [m.start() for m in re.finditer(re.escape(token), body)]
+              if len(hits) != 1:
+                  raise SystemExit(f"Native extra-stage anchor mismatch {token}: {len(hits)}")
+              pos = hits[0]
+              start = body.rfind("\n", 0, pos) + 1
+              end = body.find("\n", pos)
+              if end < 0: end = len(body)
+              line = body[start:end]
+              indent = line[:len(line) - len(line.lstrip())]
+              wrapped = indent + "const int64_t extraStartUs = nowUs();\n" + line + "\n" + indent + counter + " += nowUs() - extraStartUs;"
+              body = body[:start] + wrapped + body[end:]
+          queue_token = "AMediaCodec_queueInputBuffer(codec, inIdx,"
+          queue_hits = [m.start() for m in re.finditer(re.escape(queue_token), body)]
+          if len(queue_hits) != 2:
+              raise SystemExit(f"Native queue-input anchor mismatch: {len(queue_hits)}")
+          for pos in reversed(queue_hits):
+              start = body.rfind("\n", 0, pos) + 1
+              end = body.find("\n", pos)
+              if end < 0: end = len(body)
+              line = body[start:end]
+              indent = line[:len(line) - len(line.lstrip())]
+              wrapped = indent + "const int64_t queueStartUs = nowUs();\n" + line + "\n" + indent + "diagQueueInputUs += nowUs() - queueStartUs;"
+              body = body[:start] + wrapped + body[end:]
           s = s[:fn_start] + body + s[fn_end:]
 
           # Export the five stage metrics through the existing native step result.
@@ -951,7 +986,7 @@ jobs:
               raise SystemExit("Could not isolate nativeStepFrame")
           step = s[step_start:step_end]
           stats_old = "jlong stats[9] = {-1, 0, 0, 0, 0, 0, 0, 0, (jlong)eng->frameCache.size()};"
-          stats_new = "jlong stats[14] = {-1, 0, 0, 0, 0, 0, 0, 0, (jlong)eng->frameCache.size(), 0, 0, 0, 0, 0};"
+          stats_new = "jlong stats[19] = {-1, 0, 0, 0, 0, 0, 0, 0, (jlong)eng->frameCache.size(), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};"
           if step.count(stats_old) != 1:
               raise SystemExit("Native step stats array anchor mismatch")
           step = step.replace(stats_old, stats_new, 1)
@@ -963,6 +998,11 @@ jobs:
               "    eng->diagReleaseUs = 0;\n"
               "    eng->diagRenderUs = 0;\n"
               "    eng->diagOutputTimeouts = 0;\n"
+              "    eng->diagInputBufferUs = 0;\n"
+              "    eng->diagSampleReadUs = 0;\n"
+              "    eng->diagQueueInputUs = 0;\n"
+              "    eng->diagExtractorAdvanceUs = 0;\n"
+              "    eng->diagCacheCopyUs = 0;\n"
           )
           step = step.replace(reset_anchor, reset_anchor + reset, 1)
 
@@ -973,7 +1013,12 @@ jobs:
               "            stats[11] = eng->diagReleaseUs;\n"
               "            stats[12] = eng->diagRenderUs;\n"
               "            stats[13] = eng->diagOutputTimeouts;\n"
-              "            env->SetLongArrayRegion(outStats, 0, 14, stats);"
+              "            stats[14] = eng->diagInputBufferUs;\n"
+              "            stats[15] = eng->diagSampleReadUs;\n"
+              "            stats[16] = eng->diagQueueInputUs;\n"
+              "            stats[17] = eng->diagExtractorAdvanceUs;\n"
+              "            stats[18] = eng->diagCacheCopyUs;\n"
+              "            env->SetLongArrayRegion(outStats, 0, 19, stats);"
           )
           if step.count(write_old) < 1:
               raise SystemExit("Native step stats output anchor mismatch")
@@ -993,7 +1038,12 @@ jobs:
               "    val decoderOutputWaitMs: Float = 0f,\n"
               "    val decoderReleaseMs: Float = 0f,\n"
               "    val decoderRenderMs: Float = 0f,\n"
-              "    val decoderOutputTimeouts: Int = 0\n)"
+              "    val decoderOutputTimeouts: Int = 0,\n"
+              "    val decoderInputBufferMs: Float = 0f,\n"
+              "    val decoderSampleReadMs: Float = 0f,\n"
+              "    val decoderQueueInputMs: Float = 0f,\n"
+              "    val decoderExtractorAdvanceMs: Float = 0f,\n"
+              "    val decoderCacheCopyMs: Float = 0f\n)"
           )
           ms = ms.replace(model_anchor, model_fields, 1)
           models.write_text(ms)
@@ -1003,7 +1053,7 @@ jobs:
           if ns.count("private val stepStatsBuffer = LongArray(9)") != 1:
               raise SystemExit("Kotlin native step buffer anchor mismatch")
           ns = ns.replace("private val stepStatsBuffer = LongArray(9)",
-                          "private val stepStatsBuffer = LongArray(14)", 1)
+                          "private val stepStatsBuffer = LongArray(19)", 1)
           map_anchor = "                cachedCount = stepStatsBuffer[8].toInt()\n"
           map_replacement = (
               "                cachedCount = stepStatsBuffer[8].toInt(),\n"
@@ -1011,7 +1061,12 @@ jobs:
               "                decoderOutputWaitMs = stepStatsBuffer[10] / 1000f,\n"
               "                decoderReleaseMs = stepStatsBuffer[11] / 1000f,\n"
               "                decoderRenderMs = stepStatsBuffer[12] / 1000f,\n"
-              "                decoderOutputTimeouts = stepStatsBuffer[13].toInt()\n"
+              "                decoderOutputTimeouts = stepStatsBuffer[13].toInt(),\n"
+              "                decoderInputBufferMs = stepStatsBuffer[14] / 1000f,\n"
+              "                decoderSampleReadMs = stepStatsBuffer[15] / 1000f,\n"
+              "                decoderQueueInputMs = stepStatsBuffer[16] / 1000f,\n"
+              "                decoderExtractorAdvanceMs = stepStatsBuffer[17] / 1000f,\n"
+              "                decoderCacheCopyMs = stepStatsBuffer[18] / 1000f\n"
           )
           if ns.count(map_anchor) != 1:
               raise SystemExit("Kotlin native stage mapping anchor mismatch")
@@ -1030,7 +1085,12 @@ jobs:
                   + indent + "val decoderOutputWaitMs: Float,\n"
                   + indent + "val decoderReleaseMs: Float,\n"
                   + indent + "val decoderRenderMs: Float,\n"
-                  + indent + "val decoderOutputTimeouts: Int\n"
+                  + indent + "val decoderOutputTimeouts: Int,\n"
+                  + indent + "val decoderInputBufferMs: Float,\n"
+                  + indent + "val decoderSampleReadMs: Float,\n"
+                  + indent + "val decoderQueueInputMs: Float,\n"
+                  + indent + "val decoderExtractorAdvanceMs: Float,\n"
+                  + indent + "val decoderCacheCopyMs: Float\n"
                   + close_indent + ")"
               )
           a, event_count = re.subn(event_pattern, extend_event, a, count=1)
@@ -1041,7 +1101,9 @@ jobs:
           signature_new = """fun recordPipeline(
                       queueMs: Float, nativeWallMs: Float, nativeReportedMs: Float, callbackWaitMs: Float,
                       decoderInputWaitMs: Float, decoderOutputWaitMs: Float, decoderReleaseMs: Float,
-                      decoderRenderMs: Float, decoderOutputTimeouts: Int
+                      decoderRenderMs: Float, decoderOutputTimeouts: Int,
+                      decoderInputBufferMs: Float, decoderSampleReadMs: Float, decoderQueueInputMs: Float,
+                      decoderExtractorAdvanceMs: Float, decoderCacheCopyMs: Float
                   ) {"""
           if a.count(signature_old) != 1:
               raise SystemExit("recordPipeline native stage signature anchor mismatch")
@@ -1051,7 +1113,8 @@ jobs:
           construct_new = """pipelineEvents.add(PipelineEvent(
                               queueMs, nativeWallMs, nativeReportedMs, callbackWaitMs,
                               decoderInputWaitMs, decoderOutputWaitMs, decoderReleaseMs,
-                              decoderRenderMs, decoderOutputTimeouts
+                              decoderRenderMs, decoderOutputTimeouts, decoderInputBufferMs,
+                              decoderSampleReadMs, decoderQueueInputMs, decoderExtractorAdvanceMs, decoderCacheCopyMs
                           ))"""
           if a.count(construct_old) != 1:
               raise SystemExit("PipelineEvent native stage constructor anchor mismatch")
@@ -1066,6 +1129,11 @@ jobs:
               '                          stage("Output release", pipelineSnap.map { it.decoderReleaseMs })\n'
               '                          stage("OES render", pipelineSnap.map { it.decoderRenderMs })\n'
               '                          sb.appendLine("  Output timeout count total: ${pipelineSnap.sumOf { it.decoderOutputTimeouts }}")\n'
+              '                          stage("Input buffer lookup", pipelineSnap.map { it.decoderInputBufferMs })\n'
+              '                          stage("Extractor sample read", pipelineSnap.map { it.decoderSampleReadMs })\n'
+              '                          stage("Queue input", pipelineSnap.map { it.decoderQueueInputMs })\n'
+              '                          stage("Extractor advance", pipelineSnap.map { it.decoderExtractorAdvanceMs })\n'
+              '                          stage("Cache copy", pipelineSnap.map { it.decoderCacheCopyMs })\n'
           )
           a = a.replace(report_anchor, report + report_anchor, 1)
 
@@ -1076,7 +1144,12 @@ jobs:
                     decoderOutputWaitMs = res.decoderOutputWaitMs,
                     decoderReleaseMs = res.decoderReleaseMs,
                     decoderRenderMs = res.decoderRenderMs,
-                    decoderOutputTimeouts = res.decoderOutputTimeouts"""
+                    decoderOutputTimeouts = res.decoderOutputTimeouts,
+                    decoderInputBufferMs = res.decoderInputBufferMs,
+                    decoderSampleReadMs = res.decoderSampleReadMs,
+                    decoderQueueInputMs = res.decoderQueueInputMs,
+                    decoderExtractorAdvanceMs = res.decoderExtractorAdvanceMs,
+                    decoderCacheCopyMs = res.decoderCacheCopyMs"""
           a, call_count = re.subn(call_pattern, lambda m: call_replacement, a, count=1)
           if call_count != 1:
               raise SystemExit("recordPipeline call native stage anchor mismatch")
