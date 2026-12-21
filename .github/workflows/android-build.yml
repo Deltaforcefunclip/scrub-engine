@@ -2194,6 +2194,167 @@ jobs:
           grep -q 'AMediaCodec_configure(eng->codec, resumeFormat, eng->decoderWindow' app/src/main/cpp/scrub_engine.cpp
           echo "Pause decoder recreation validated."
 
+
+      - name: Instrument decoder pause recovery outcomes
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          cpp = Path("app/src/main/cpp/scrub_engine.cpp")
+          s = cpp.read_text()
+          field = "    int64_t diagInputWaitUs = 0;\\n"
+          if s.count(field) != 1:
+              raise SystemExit("Pause recovery diagnostic field anchor mismatch")
+          extra = (
+              "    int32_t diagResumeRequests = 0;\\n"
+              "    int32_t diagResumeAttempts = 0;\\n"
+              "    int32_t diagResumeSuccess = 0;\\n"
+              "    int32_t diagResumeFailures = 0;\\n"
+              "    int64_t diagResumeTargetUs = -1;\\n"
+              "    int64_t diagResumeFirstOutputPtsUs = -1;\\n"
+          )
+          s = s.replace(field, field + extra, 1)
+
+          req = """    if (eng) eng->decoderFlushPending.store(true, std::memory_order_release);"""
+          if s.count(req) != 1:
+              raise SystemExit("Pause recovery request counter anchor mismatch")
+          s = s.replace(req, """    if (eng) {
+                  eng->diagResumeRequests++;
+                  eng->decoderFlushPending.store(true, std::memory_order_release);
+              }""", 1)
+
+          target = "        const int64_t resumeTarget = std::max<int64_t>(0, eng->lastPtsUs + eng->frameDeltaUs);"
+          if s.count(target) != 1:
+              raise SystemExit("Resume target counter anchor mismatch")
+          s = s.replace(target, target + """
+                  ++eng->diagResumeAttempts;
+                  eng->diagResumeTargetUs = resumeTarget;
+                  eng->diagResumeFirstOutputPtsUs = -1;""", 1)
+
+          fail = "                  if (!resumeReady) {"
+          if s.count(fail) != 1:
+              raise SystemExit("Resume failure counter anchor mismatch")
+          s = s.replace(fail, fail + """
+                      ++eng->diagResumeFailures;""", 1)
+
+          success = "                  eng->inputEos = false;"
+          if s.count(success) != 1:
+              raise SystemExit("Resume success counter anchor mismatch")
+          s = s.replace(success, """                  ++eng->diagResumeSuccess;
+          """ + success, 1)
+
+          step_start = s.index("Java_com_cupcake_scrubengine_NativeScrubEngine_nativeStepFrame(")
+          step_end = s.find("\\nJNIEXPORT ", step_start + 1)
+          if step_end < 0: raise SystemExit("nativeStepFrame end not found")
+          part = s[step_start:step_end]
+          old_array = "jlong stats[25] ="
+          if part.count(old_array) != 1:
+              raise SystemExit("Native diagnostic stats array anchor mismatch")
+          part = part.replace(old_array, "jlong stats[31] =", 1)
+          old_set = "env->SetLongArrayRegion(outStats, 0, 25, stats);"
+          if part.count(old_set) != 1:
+              raise SystemExit("Native diagnostic stats export anchor mismatch")
+          export = """stats[25] = eng->diagResumeRequests;
+              stats[26] = eng->diagResumeAttempts;
+              stats[27] = eng->diagResumeSuccess;
+              stats[28] = eng->diagResumeFailures;
+              stats[29] = eng->diagResumeTargetUs;
+              stats[30] = eng->diagResumeFirstOutputPtsUs;
+              env->SetLongArrayRegion(outStats, 0, 31, stats);"""
+          part = part.replace(old_set, export, 1)
+          s = s[:step_start] + part + s[step_end:]
+          cpp.write_text(s)
+
+          root = Path("app/src/main/java/com/cupcake/scrubengine")
+          models = root / "CupcakeScrubModels.kt"
+          m = models.read_text()
+          anchor = "    val decoderExtractorSamplePtsUs: Long = -1L"
+          if m.count(anchor) != 1:
+              raise SystemExit("Pause recovery model anchor mismatch")
+          m = m.replace(anchor, anchor + """,
+              val decoderResumeRequests: Int = 0,
+              val decoderResumeAttempts: Int = 0,
+              val decoderResumeSuccess: Int = 0,
+              val decoderResumeFailures: Int = 0,
+              val decoderResumeTargetUs: Long = -1L,
+              val decoderResumeFirstOutputPtsUs: Long = -1L""", 1)
+          models.write_text(m)
+
+          native = root / "NativeScrubEngine.kt"
+          n = native.read_text()
+          if n.count("private val stepStatsBuffer = LongArray(25)") != 1:
+              raise SystemExit("Pause recovery Kotlin buffer anchor mismatch")
+          n = n.replace("private val stepStatsBuffer = LongArray(25)",
+                        "private val stepStatsBuffer = LongArray(31)", 1)
+          map_anchor = "decoderExtractorSamplePtsUs = stepStatsBuffer[24]"
+          if n.count(map_anchor) != 1:
+              raise SystemExit("Pause recovery Kotlin mapping anchor mismatch")
+          n = n.replace(map_anchor, map_anchor + """,
+                          decoderResumeRequests = stepStatsBuffer[25].toInt(),
+                          decoderResumeAttempts = stepStatsBuffer[26].toInt(),
+                          decoderResumeSuccess = stepStatsBuffer[27].toInt(),
+                          decoderResumeFailures = stepStatsBuffer[28].toInt(),
+                          decoderResumeTargetUs = stepStatsBuffer[29],
+                          decoderResumeFirstOutputPtsUs = stepStatsBuffer[30]""", 1)
+          native.write_text(n)
+
+          main = root / "MainActivity.kt"
+          a = main.read_text()
+          event = "val decoderExtractorSamplePtsUs: Long"
+          if a.count(event) != 1:
+              raise SystemExit("Pause recovery pipeline event anchor mismatch")
+          a = a.replace(event, event + """,
+                          val decoderResumeRequests: Int,
+                          val decoderResumeAttempts: Int,
+                          val decoderResumeSuccess: Int,
+                          val decoderResumeFailures: Int,
+                          val decoderResumeTargetUs: Long,
+                          val decoderResumeFirstOutputPtsUs: Long""", 1)
+
+          sig = "decoderLastQueuedPtsUs: Long, decoderExtractorSamplePtsUs: Long"
+          if a.count(sig) != 1:
+              raise SystemExit("Pause recovery record signature anchor mismatch")
+          a = a.replace(sig, sig + """,
+                      decoderResumeRequests: Int, decoderResumeAttempts: Int,
+                      decoderResumeSuccess: Int, decoderResumeFailures: Int,
+                      decoderResumeTargetUs: Long, decoderResumeFirstOutputPtsUs: Long""", 1)
+
+          construct = "decoderDequeuedBuffers, decoderLastQueuedPtsUs, decoderExtractorSamplePtsUs"
+          if a.count(construct) != 1:
+              raise SystemExit("Pause recovery event constructor anchor mismatch")
+          a = a.replace(construct, construct + """,
+                              decoderResumeRequests, decoderResumeAttempts, decoderResumeSuccess,
+                              decoderResumeFailures, decoderResumeTargetUs, decoderResumeFirstOutputPtsUs""", 1)
+
+          call = "decoderExtractorSamplePtsUs = res.decoderExtractorSamplePtsUs"
+          if a.count(call) != 1:
+              raise SystemExit("Pause recovery record call anchor mismatch")
+          a = a.replace(call, call + """,
+                      decoderResumeRequests = res.decoderResumeRequests,
+                      decoderResumeAttempts = res.decoderResumeAttempts,
+                      decoderResumeSuccess = res.decoderResumeSuccess,
+                      decoderResumeFailures = res.decoderResumeFailures,
+                      decoderResumeTargetUs = res.decoderResumeTargetUs,
+                      decoderResumeFirstOutputPtsUs = res.decoderResumeFirstOutputPtsUs""", 1)
+
+          report = 'sb.appendLine("  PTS terakhir: queued='
+          idx = a.find(report)
+          if idx < 0: raise SystemExit("Pause recovery report anchor mismatch")
+          line_end = a.find("\\n", idx)
+          if line_end < 0: raise SystemExit("Pause recovery report line malformed")
+          a = a[:line_end] + '''
+                          sb.appendLine("  Resume native: request=${pipelineSnap.lastOrNull()?.decoderResumeRequests ?: 0} attempt=${pipelineSnap.lastOrNull()?.decoderResumeAttempts ?: 0} success=${pipelineSnap.lastOrNull()?.decoderResumeSuccess ?: 0} fail=${pipelineSnap.lastOrNull()?.decoderResumeFailures ?: 0}")
+                          sb.appendLine("  Resume PTS: target=${pipelineSnap.lastOrNull()?.decoderResumeTargetUs ?: -1L}us firstOutput=${pipelineSnap.lastOrNull()?.decoderResumeFirstOutputPtsUs ?: -1L}us")''' + a[line_end:]
+          main.write_text(a)
+          print("Added persistent native counters for pause requests, codec recreation attempts/results, and resume target PTS.")
+          PY
+
+          echo "Validate pause recovery instrumentation:"
+          grep -q 'diagResumeFailures' app/src/main/cpp/scrub_engine.cpp
+          grep -q 'decoderResumeAttempts = stepStatsBuffer\[26\]' app/src/main/java/com/cupcake/scrubengine/NativeScrubEngine.kt
+          grep -q 'Resume native:' app/src/main/java/com/cupcake/scrubengine/MainActivity.kt
+          echo "Pause recovery instrumentation validated."
+
       - name: Build debug APK
         run: |
           gradle --no-daemon --stacktrace assembleDebug
