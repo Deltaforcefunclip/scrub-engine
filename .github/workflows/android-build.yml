@@ -1200,22 +1200,23 @@ jobs:
           from pathlib import Path
           p = Path("app/src/main/java/com/cupcake/scrubengine/MainActivity.kt")
           s = p.read_text()
-          field = "    private var lastPlaybackUiUpdateWallMs = 0L\\n"
+          nl = chr(10)
+          field = "    private var lastPlaybackUiUpdateWallMs = 0L"
           if s.count(field) != 1:
               raise SystemExit("Playback HUD throttle field anchor mismatch")
-          s = s.replace(field, field + "    private var lastPlaybackHudUpdateWallMs = 0L\\n", 1)
+          s = s.replace(field, field + nl + "    private var lastPlaybackHudUpdateWallMs = 0L", 1)
           start = s.index("    private fun runNextPlayFrame()")
-          end = s.find("\\n    private fun ", start + 1)
+          end = s.find(nl + "    private fun ", start + 1)
           if end < 0:
               raise SystemExit("Could not isolate playback method")
           method = s[start:end]
           old_hud = '                liveHud.text = "PLAY ${"%.1f".format(res.decodeMs)}ms • ${if (res.cacheHit) "cache" else "live"}(${res.cachedCount}f)"'
-          new_hud = """                val hudNow = SystemClock.elapsedRealtime()
+          new_hud = '''                val hudNow = SystemClock.elapsedRealtime()
                 val updateHud = hudNow - lastPlaybackHudUpdateWallMs >= 33L || endClip
                 if (updateHud) {
                     lastPlaybackHudUpdateWallMs = hudNow
                     liveHud.text = "PLAY ${"%.1f".format(res.decodeMs)}ms • ${if (res.cacheHit) "cache" else "live"}(${res.cachedCount}f)"
-                }"""
+                }'''
           if method.count(old_hud) != 1:
               raise SystemExit("Playback HUD update anchor mismatch")
           method = method.replace(old_hud, new_hud, 1)
