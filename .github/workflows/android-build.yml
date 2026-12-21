@@ -963,7 +963,8 @@ jobs:
               if end < 0: end = len(body)
               line = body[start:end]
               indent = line[:len(line) - len(line.lstrip())]
-              wrapped = indent + "const int64_t extraStartUs = nowUs();\n" + line + "\n" + indent + counter + " += nowUs() - extraStartUs;"
+              start_var = counter + "StartUs"
+              wrapped = indent + "const int64_t " + start_var + " = nowUs();\n" + line + "\n" + indent + counter + " += nowUs() - " + start_var + ";"
               body = body[:start] + wrapped + body[end:]
           queue_token = "AMediaCodec_queueInputBuffer(codec, inIdx,"
           queue_hits = [m.start() for m in re.finditer(re.escape(queue_token), body)]
