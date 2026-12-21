@@ -1948,18 +1948,20 @@ jobs:
           # Snapshot the most recent decoder observation at the instant playback
           # is paused. This reads Kotlin's existing diagnostics only; it does not
           # poll MediaCodec or touch decoder/cache state.
-          pause_anchor = "                      var firstExtractorAdvanceMs: Float = -1f\n                  )"
-          pause_fields = """                      var firstExtractorAdvanceMs: Float = -1f,
-                      var decoderInputStatusAtPause: Int = -999,
-                      var decoderOutputStatusAtPause: Int = -999,
-                      var decoderQueuedAtPause: Int = 0,
-                      var decoderOutputAtPause: Int = 0,
-                      var decoderQueuedPtsAtPauseUs: Long = -1L,
-                      var decoderExtractorPtsAtPauseUs: Long = -1L
-                  )"""
-          if s.count(pause_anchor) != 1:
-              raise SystemExit("PauseEvent decoder snapshot fields anchor mismatch")
-          s = s.replace(pause_anchor, pause_fields, 1)
+          import re
+          pattern = r"(?m)^(\\s*)var firstExtractorAdvanceMs: Float = -1f\\s*\\n(\\s*)\\)"
+          def add_pause_fields(m):
+              i, close = m.group(1), m.group(2)
+              return (i + "var firstExtractorAdvanceMs: Float = -1f,\\n" +
+                      i + "var decoderInputStatusAtPause: Int = -999,\\n" +
+                      i + "var decoderOutputStatusAtPause: Int = -999,\\n" +
+                      i + "var decoderQueuedAtPause: Int = 0,\\n" +
+                      i + "var decoderOutputAtPause: Int = 0,\\n" +
+                      i + "var decoderQueuedPtsAtPauseUs: Long = -1L,\\n" +
+                      i + "var decoderExtractorPtsAtPauseUs: Long = -1L\\n" + close + ")")
+          s, count = re.subn(pattern, add_pause_fields, s, count=1)
+          if count != 1:
+              raise SystemExit("PauseEvent decoder snapshot fields regex mismatch")
 
           create_anchor = "                          val event = PauseEvent(nowNs)\n"
           create_new = """                          val last = synchronized(pipelineEvents) { pipelineEvents.lastOrNull() }
