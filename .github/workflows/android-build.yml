@@ -1069,7 +1069,7 @@ jobs:
           )
           a = a.replace(report_anchor, report + report_anchor, 1)
 
-          call_pattern = r"(nativeReportedMs = res\\.decodeMs,\\s*callbackWaitMs = res\\.mainCallbackWaitMs)"
+          call_pattern = r"(nativeReportedMs = res\.decodeMs,\s*callbackWaitMs = res\.mainCallbackWaitMs)"
           call_replacement = """nativeReportedMs = res.decodeMs,
                     callbackWaitMs = res.mainCallbackWaitMs,
                     decoderInputWaitMs = res.decoderInputWaitMs,
