@@ -2364,13 +2364,8 @@ jobs:
 
           p = Path("app/src/main/cpp/scrub_engine.cpp")
           s = p.read_text()
-          start = s.find("bool decodeNextFrame(")
-          end = s.find("\n    void destroy", start)
-          if start < 0 or end < 0:
-              raise SystemExit("decodeNextFrame diagnostic range mismatch")
-          part = s[start:end]
-          anchor = "                  if (outIdx >= 0) {"
-          if part.count(anchor) != 1:
+          anchor = "if (outIdx >= 0) {"
+          if s.count(anchor) != 1:
               raise SystemExit("First decoder output diagnostic anchor mismatch")
           capture = (
               anchor + "\n" +
@@ -2378,8 +2373,7 @@ jobs:
               "                          diagResumeFirstOutputPtsUs = info.presentationTimeUs;\n" +
               "                      }"
           )
-          part = part.replace(anchor, capture, 1)
-          s = s[:start] + part + s[end:]
+          s = s.replace(anchor, capture, 1)
           p.write_text(s)
           print("Resume diagnostics now capture the first actual MediaCodec output PTS after each successful codec recreation.")
           PY
