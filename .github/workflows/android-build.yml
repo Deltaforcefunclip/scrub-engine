@@ -1069,20 +1069,17 @@ jobs:
           )
           a = a.replace(report_anchor, report + report_anchor, 1)
 
-          call_anchor = """                    nativeReportedMs = res.decodeMs,
-                    callbackWaitMs = res.mainCallbackWaitMs
-          """
-          call_replacement = """                    nativeReportedMs = res.decodeMs,
+          call_pattern = r"(nativeReportedMs = res\\.decodeMs,\\s*callbackWaitMs = res\\.mainCallbackWaitMs)"
+          call_replacement = """nativeReportedMs = res.decodeMs,
                     callbackWaitMs = res.mainCallbackWaitMs,
                     decoderInputWaitMs = res.decoderInputWaitMs,
                     decoderOutputWaitMs = res.decoderOutputWaitMs,
                     decoderReleaseMs = res.decoderReleaseMs,
                     decoderRenderMs = res.decoderRenderMs,
-                    decoderOutputTimeouts = res.decoderOutputTimeouts
-          """
-          if a.count(call_anchor) != 1:
+                    decoderOutputTimeouts = res.decoderOutputTimeouts"""
+          a, call_count = re.subn(call_pattern, lambda m: call_replacement, a, count=1)
+          if call_count != 1:
               raise SystemExit("recordPipeline call native stage anchor mismatch")
-          a = a.replace(call_anchor, call_replacement, 1)
           main.write_text(a)
 
           print("Added observational native decoder stage timings; codec timeout values and playback behavior are unchanged.")
