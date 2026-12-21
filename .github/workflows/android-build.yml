@@ -346,6 +346,44 @@ jobs:
           p.write_text(s)
           print("Applied wall-clock playback catch-up with bounded 12-frame dropping.")
           PY
+          # Bound each playback decoder tick by poll count, not only decoded frames.
+          # A no-output decoder call must not spin 250 polls or repeat indefinitely.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("app/src/main/cpp/scrub_engine.cpp")
+          s = p.read_text()
+          old_sig = "bool present = true, int64_t cacheFromUs = -1, int64_t presentAtOrAfterUs = -1) {"
+          new_sig = "bool present = true, int64_t cacheFromUs = -1, int64_t presentAtOrAfterUs = -1, int maxPolls = 250, int64_t inputWaitUs = 2000) {"
+          if s.count(old_sig) != 1:
+              raise SystemExit("Bounded decoder signature anchor mismatch")
+          s = s.replace(old_sig, new_sig, 1)
+          if s.count("while (loops++ < 250)") != 1:
+              raise SystemExit("Decoder poll loop anchor mismatch")
+          s = s.replace("while (loops++ < 250)", "while (loops++ < maxPolls)", 1)
+          if s.count("AMediaCodec_dequeueInputBuffer(codec, 2000)") != 1:
+              raise SystemExit("Decoder input wait anchor mismatch")
+          s = s.replace("AMediaCodec_dequeueInputBuffer(codec, 2000)", "AMediaCodec_dequeueInputBuffer(codec, inputWaitUs)", 1)
+          old_call = "env, true, &candidatePts, &frameEos, true, -1, playTargetUs);"
+          new_call = "env, true, &candidatePts, &frameEos, true, -1, playTargetUs, 12, 0);"
+          if s.count(old_call) != 1:
+              raise SystemExit("Fast-play bounded call anchor mismatch")
+          s = s.replace(old_call, new_call, 1)
+          old_no_frame = """                      if (!gotFrame) {
+                                  eos = frameEos;
+                                  if (eos) break;
+                                  continue;
+                              }"""
+          new_no_frame = """                      if (!gotFrame) {
+                                  eos = frameEos;
+                                  break;
+                              }"""
+          if s.count(old_no_frame) != 1:
+              raise SystemExit("Fast-play no-output retry anchor mismatch")
+          s = s.replace(old_no_frame, new_no_frame, 1)
+          p.write_text(s)
+          print("Playback decoder work is now bounded to 12 non-blocking input/output polls per UI tick; no-output ticks return immediately.")
+          PY
+
           # Shorten the decoder output poll: the playback catch-up loop can
           # consume several frames per UI tick, so an 8ms wait per decoded
           # frame compounds into visible 30-60ms playback latency.
