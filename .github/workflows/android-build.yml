@@ -1437,7 +1437,7 @@ jobs:
           p = Path("app/src/main/cpp/scrub_engine.cpp")
           s = p.read_text()
           start = s.index("    bool decodeNextFrame(")
-          end = s.index("\n    void destroy", start)
+          end = s.index("void destroy", start)
           fn = s[start:end]
           anchor = "              if (!inputEos) {"
           if fn.count(anchor) != 1:
