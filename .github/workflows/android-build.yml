@@ -406,7 +406,7 @@ jobs:
           import re
           p = Path("app/src/main/cpp/scrub_engine.cpp")
           s = p.read_text()
-          pattern = r"(?s)    bool decodeNextFrame\\(.*?\\n    }\\n\\n    void destroy"
+          pattern = r"(?s)    bool decodeNextFrame\(.*?\n    }\n\n    void destroy"
           replacement = """    bool decodeNextFrame(JNIEnv* env, bool skipCacheCopy, int64_t* outPtsUs, bool* outEos,
                          bool present = true, int64_t cacheFromUs = -1,
                          int64_t presentAtOrAfterUs = -1, int maxPolls = 250,
