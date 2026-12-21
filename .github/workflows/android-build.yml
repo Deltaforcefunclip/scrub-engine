@@ -1602,6 +1602,70 @@ jobs:
           print("Decoder output polling is now non-blocking; Kotlin's bounded asynchronous retry controls pacing.")
           PY
 
+      - name: Bound playback catch-up and retry pending decoder output
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          cpp = Path("app/src/main/cpp/scrub_engine.cpp")
+          c = cpp.read_text()
+          old_loop = "                  while (decodedFrames < 4) {"
+          new_loop = "                  int decodeAttempts = 0;\n                  while (decodedFrames < 4 && decodeAttempts++ < 12) {"
+          if c.count(old_loop) != 1:
+              raise SystemExit("Playback catch-up loop anchor mismatch")
+          c = c.replace(old_loop, new_loop, 1)
+          old_stats = "              stats[4] = decodedFrames > 0 ? decodedFrames - 1 : 0;"
+          new_stats = "              stats[4] = decodedFrames > 0 ? decodedFrames - 1 : (fastPlay && !eos ? -1 : 0);"
+          if c.count(old_stats) != 1:
+              raise SystemExit("Playback pending-frame diagnostic anchor mismatch")
+          c = c.replace(old_stats, new_stats, 1)
+          cpp.write_text(c)
+
+          main = Path("app/src/main/java/com/cupcake/scrubengine/MainActivity.kt")
+          s = main.read_text()
+          field = "    private var isPlaying = false\n"
+          if s.count(field) != 1:
+              raise SystemExit("Playback retry state field anchor mismatch")
+          s = s.replace(field, field + "    private var playbackPendingRetries = 0\n", 1)
+
+          start = s.index("    private fun runNextPlayFrame()")
+          end = s.find("\n    private fun ", start + 1)
+          if end < 0:
+              raise SystemExit("Could not isolate playback method for pending-frame retry")
+          method = s[start:end]
+          late_line = "                val late = wallElapsed > (activePl.clip.frameDeltaMs + 10L)\n"
+          retry = """                val late = wallElapsed > (activePl.clip.frameDeltaMs + 10L)
+
+                          // A bounded native poll may return before MediaCodec has produced
+                          // the next output. Keep the playhead and decoder state; retry shortly.
+                          if (!res.success && !res.isEos && res.framesSkipped < 0) {
+                              playbackPendingRetries++
+                              if (playbackPendingRetries <= 200) {
+                                  handler.postDelayed(playRunnable, 4L)
+                                  return@stepFrameInClip
+                              }
+                          } else if (outSourceMs >= 0L) {
+                              playbackPendingRetries = 0
+                          }
+          """
+          if method.count(late_line) != 1:
+              raise SystemExit("Playback transient-output retry insertion anchor mismatch")
+          method = method.replace(late_line, retry, 1)
+          s = s[:start] + method + s[end:]
+
+          start_anchor = "        isPlaying = true\n"
+          if s.count(start_anchor) != 1:
+              raise SystemExit("Playback start retry reset anchor mismatch")
+          s = s.replace(start_anchor, "        playbackPendingRetries = 0\n" + start_anchor, 1)
+          stop_start = "    private fun stopPlayback() {\n"
+          if s.count(stop_start) != 1:
+              raise SystemExit("Playback stop method anchor mismatch")
+          s = s.replace(stop_start, stop_start + "        playbackPendingRetries = 0\n", 1)
+          main.write_text(s)
+          print("Native catch-up is capped at 12 decode attempts per call; transient no-output results retry asynchronously without stopping playback.")
+          PY
+
       - name: Build debug APK
         run: |
           gradle --no-daemon --stacktrace assembleDebug
