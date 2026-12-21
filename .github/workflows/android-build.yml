@@ -862,23 +862,22 @@ jobs:
               raise SystemExit("Pause diagnostic report anchor mismatch")
           s = s.replace(report_anchor, report + report_anchor, 1)
 
-          # Instrument the actual stopPlayback transition directly. Avoid a regex
-          # over escaped Kotlin newlines: that previously left pause events unrecorded.
-          stop_start = s.index("    private fun stopPlayback()")
-          stop_end = s.find("\n    private fun ", stop_start + 1)
-          if stop_end < 0:
-              raise SystemExit("Could not isolate stopPlayback for pause instrumentation")
-          stop_method = s[stop_start:stop_end]
-          pause_guard = "if (!isPlaying) return"
-          pause_state = "isPlaying = false"
-          if stop_method.count(pause_guard) != 1 or stop_method.count(pause_state) != 1:
-              raise SystemExit("stopPlayback transition anchors mismatch")
-          stop_method = stop_method.replace(
-              pause_state,
-              "diagnostics.recordPlaybackPause(System.nanoTime())\n                  " + pause_state,
+          # Count only an explicit user pause from the playback toggle.
+          # Lifecycle shutdown and end-of-clip stops are not pause/resume trials.
+          toggle_start = s.index("    private fun togglePlayback()")
+          toggle_end = s.find("\n    private fun ", toggle_start + 1)
+          if toggle_end < 0:
+              raise SystemExit("Could not isolate togglePlayback for pause instrumentation")
+          toggle_method = s[toggle_start:toggle_end]
+          pause_branch = "        if (isPlaying) {\n            stopPlayback()"
+          if toggle_method.count(pause_branch) != 1:
+              raise SystemExit("togglePlayback explicit pause anchor mismatch")
+          toggle_method = toggle_method.replace(
+              pause_branch,
+              "        if (isPlaying) {\n            diagnostics.recordPlaybackPause(System.nanoTime())\n            stopPlayback()",
               1
           )
-          s = s[:stop_start] + stop_method + s[stop_end:]
+          s = s[:toggle_start] + toggle_method + s[toggle_end:]
 
           # Instrument each actual false -> true assignment; the logger ignores
           # resume calls unless a matching pause session exists.
