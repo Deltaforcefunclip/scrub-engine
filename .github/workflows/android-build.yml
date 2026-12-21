@@ -1610,11 +1610,8 @@ jobs:
 
           cpp = Path("app/src/main/cpp/scrub_engine.cpp")
           c = cpp.read_text()
-          old_loop = "                  while (decodedFrames < 4) {"
-          new_loop = "                  int decodeAttempts = 0;\n                  while (decodedFrames < 4 && decodeAttempts++ < 12) {"
-          if c.count(old_loop) != 1:
-              raise SystemExit("Playback catch-up loop anchor mismatch")
-          c = c.replace(old_loop, new_loop, 1)
+          # Earlier incremental-polling patch already limits playback to one decode attempt.
+          # Keep that bound; only mark a transient no-output result for Kotlin retry.
           old_stats = "              stats[4] = decodedFrames > 0 ? decodedFrames - 1 : 0;"
           new_stats = "              stats[4] = decodedFrames > 0 ? decodedFrames - 1 : (fastPlay && !eos ? -1 : 0);"
           if c.count(old_stats) != 1:
