@@ -1439,7 +1439,7 @@ jobs:
           start = s.index("    bool decodeNextFrame(")
           end = s.index("void destroy", start)
           fn = s[start:end]
-          anchor = "              if (!inputEos) {"
+          anchor = "if (!inputEos) {"
           if fn.count(anchor) != 1:
               raise SystemExit("Decoder input-feed anchor mismatch")
           predrain = """              // Drain an already-produced frame before feeding more compressed data.
