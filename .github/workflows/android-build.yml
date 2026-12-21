@@ -1400,7 +1400,7 @@ jobs:
           def add_success_clock(m):
               indent, close_indent, else_indent = m.groups()
               block = m.group(0)
-              block = block[:block.rfind("} else {")] + close_indent + "    if (ok) eng->lastPlayWallUs = tickUs;\\n" + else_indent + "} else {"
+              block = block[:block.rfind("} else {")] + close_indent + "    if (ok) eng->lastPlayWallUs = tickUs;\n" + else_indent + "} else {"
               return block
           s, success_count = re.subn(success_pattern, add_success_clock, s, count=1)
           if success_count != 1:
