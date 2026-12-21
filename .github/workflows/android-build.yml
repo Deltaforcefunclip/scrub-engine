@@ -1046,7 +1046,7 @@ jobs:
 
           # Instrument only decodeNextFrame; no extra codec polling is introduced.
           fn_start = s.index("    bool decodeNextFrame(")
-          fn_end = s.find("\n    void destroy(", fn_start)
+          fn_end = s.find("\n    void destroy", fn_start)
           if fn_end < 0:
               raise SystemExit("Could not isolate decodeNextFrame")
           body = s[fn_start:fn_end]
