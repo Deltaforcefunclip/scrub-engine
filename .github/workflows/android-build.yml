@@ -368,10 +368,10 @@ jobs:
           if s.count(old_call) != 1:
               raise SystemExit("Fast-play bounded call anchor mismatch")
           s = s.replace(old_call, new_call, 1)
-          no_frame_pattern = r"if \\(!gotFrame\\) \\{\\s*eos = frameEos;\\s*if \\(eos\\) break;\\s*continue;\\s*\\}"
+          no_frame_pattern = r"if \(!gotFrame\) \{\s*eos = frameEos;\s*if \(eos\) break;\s*continue;\s*\}"
           s, no_frame_count = re.subn(
               no_frame_pattern,
-              "if (!gotFrame) {\\n                          eos = frameEos;\\n                          break;\\n                      }",
+              "if (!gotFrame) {\n                          eos = frameEos;\n                          break;\n                      }",
               s,
               count=1
           )
