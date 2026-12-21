@@ -920,16 +920,16 @@ jobs:
 
           replacements = [
               ("AMediaCodec_dequeueInputBuffer(codec, 2000);",
-               lambda indent, line: indent + "const int64_t inputWaitStartUs = nowUs();\\n" + line + "\\n" + indent + "diagInputWaitUs += nowUs() - inputWaitStartUs;",
+               lambda indent, line: indent + "const int64_t inputWaitStartUs = nowUs();\n" + line + "\n" + indent + "diagInputWaitUs += nowUs() - inputWaitStartUs;",
                "input dequeue"),
               ("AMediaCodec_dequeueOutputBuffer(codec, &info, 1000);",
-               lambda indent, line: indent + "const int64_t outputWaitStartUs = nowUs();\\n" + line + "\\n" + indent + "diagOutputWaitUs += nowUs() - outputWaitStartUs;\\n" + indent + "if (outIdx == AMEDIACODEC_INFO_TRY_AGAIN_LATER) ++diagOutputTimeouts;",
+               lambda indent, line: indent + "const int64_t outputWaitStartUs = nowUs();\n" + line + "\n" + indent + "diagOutputWaitUs += nowUs() - outputWaitStartUs;\n" + indent + "if (outIdx == AMEDIACODEC_INFO_TRY_AGAIN_LATER) ++diagOutputTimeouts;",
                "output dequeue"),
               ("AMediaCodec_releaseOutputBuffer(codec, outIdx, render);",
-               lambda indent, line: indent + "const int64_t releaseStartUs = nowUs();\\n" + line + "\\n" + indent + "diagReleaseUs += nowUs() - releaseStartUs;",
+               lambda indent, line: indent + "const int64_t releaseStartUs = nowUs();\n" + line + "\n" + indent + "diagReleaseUs += nowUs() - releaseStartUs;",
                "output release"),
               ("renderOesToScreen(env);",
-               lambda indent, line: indent + "const int64_t renderStartUs = nowUs();\\n" + line + "\\n" + indent + "diagRenderUs += nowUs() - renderStartUs;",
+               lambda indent, line: indent + "const int64_t renderStartUs = nowUs();\n" + line + "\n" + indent + "diagRenderUs += nowUs() - renderStartUs;",
                "OES render")
           ]
           lines = body.splitlines()
@@ -940,8 +940,8 @@ jobs:
               i = indexes[0]
               line = lines[i]
               indent = line[:len(line) - len(line.lstrip())]
-              lines[i:i+1] = make_lines(indent, line).split("\\n")
-          body = "\\n".join(lines) + ("\\n" if body.endswith("\\n") else "")
+              lines[i:i+1] = make_lines(indent, line).split("\n")
+          body = "\n".join(lines) + ("\n" if body.endswith("\n") else "")
           s = s[:fn_start] + body + s[fn_end:]
 
           # Export the five stage metrics through the existing native step result.
