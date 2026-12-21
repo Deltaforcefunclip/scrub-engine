@@ -52,3 +52,36 @@ Rencana koreksi: ukur waktu decode, render, dan presentasi secara terpisah; guna
 5. Ukur serta benahi pacing playback 60 fps.
 6. Jalankan GitHub Actions; perbaiki seluruh error build sebelum meminta pengujian perangkat.
 7. Integrasi ke repository CUPCAKE asli hanya setelah persetujuan pemilik proyek.
+
+## Playback performance investigation — Build #103 (2026-12-21)
+
+### Device and workload
+- Device: INFINIX X6873, Android 16 / SDK 36, arm64-v8a.
+- Source: 1080x1080, 60 fps, duration 1,427,283 ms.
+- PLAY_FRAME: 229 samples; average 32.5 ms, p95 55.5 ms, maximum 664.7 ms; 180 late samples.
+- Kotlin worker queue: average 0.5 ms, p95 1.8 ms, maximum 5.7 ms.
+- Native call wall time: average 32.6 ms, p95 55.5 ms, maximum 664.8 ms.
+- Decoder stages (aggregate): input wait 4.0 ms; output wait 4.1 ms; output release 3.9 ms; OES render 4.1 ms; input-buffer lookup 2.3 ms; sample read 0.2 ms; queue input 10.1 ms; extractor advance 3.8 ms.
+- Output timeout count: 60. Pause-to-first-frame-after-resume: 687.1 ms; native portion 664.8 ms.
+
+### Findings
+1. The Kotlin worker queue is not the dominant bottleneck.
+2. The native decoder path dominates the per-frame wall time. Its average is almost twice the 16.7 ms frame budget.
+3. The current measurements are accumulated stage totals per native request, not individual-call timings. Therefore the 10.1 ms queue-input figure must not be interpreted as one queueInputBuffer call taking 10.1 ms.
+4. Resume recovery is a separate latency problem and must not be mixed into steady-state playback performance.
+5. No playback behavior is changed by this audit entry.
+
+### Next implementation sequence
+1. Add low-risk, per-call counters/timing around MediaCodec input submission, output dequeue/release, SurfaceTexture update, EGL swap, and decoder restart. Keep this instrumentation observational and validate its C++/JNI/Kotlin signatures together before enabling it.
+2. Separate decoder feeding/draining from UI-frame requests. The current synchronous request path serially feeds input, waits for output, releases it, and renders before returning; this structure limits throughput when a single request exceeds 16.7 ms.
+3. Introduce a bounded decoder pump with explicit ownership: MediaCodec and extractor remain on one decoder worker; EGL/GL operations remain on the GL-owning thread; communication uses a bounded latest-frame mailbox rather than unbounded queued frames.
+4. Add pause/resume warm-up separately, with a bounded first-frame recovery path and no forced full decoder recreation unless required.
+5. Preserve the existing reverse cache and canonical orientation path while validating playback changes. Do not integrate this engine into the CAPCAKE application until explicitly approved.
+
+### Acceptance targets for the 1080x1080 60 fps test
+- Steady-state PLAY_FRAME average <= 16.7 ms where device decode throughput permits.
+- p95 trending toward <= 20 ms and late-frame ratio materially below the current 78.6%.
+- No unbounded frame queue; stale frames may be dropped to preserve real-time playback.
+- Pause/resume latency reported separately from steady-state playback.
+- Reverse cache hit behavior, GOP refill duration, and image orientation remain regression-tested.
+
