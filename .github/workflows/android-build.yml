@@ -1938,6 +1938,61 @@ jobs:
           grep -q 'diagLastQueuedPtsUs' app/src/main/cpp/scrub_engine.cpp
           echo "Decoder queue-state instrumentation validated."
 
+      - name: Capture decoder state at playback pause
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("app/src/main/java/com/cupcake/scrubengine/MainActivity.kt")
+          s = p.read_text()
+
+          # Snapshot the most recent decoder observation at the instant playback
+          # is paused. This reads Kotlin's existing diagnostics only; it does not
+          # poll MediaCodec or touch decoder/cache state.
+          pause_anchor = "                      var firstExtractorAdvanceMs: Float = -1f\n                  )"
+          pause_fields = """                      var firstExtractorAdvanceMs: Float = -1f,
+                      var decoderInputStatusAtPause: Int = -999,
+                      var decoderOutputStatusAtPause: Int = -999,
+                      var decoderQueuedAtPause: Int = 0,
+                      var decoderOutputAtPause: Int = 0,
+                      var decoderQueuedPtsAtPauseUs: Long = -1L,
+                      var decoderExtractorPtsAtPauseUs: Long = -1L
+                  )"""
+          if s.count(pause_anchor) != 1:
+              raise SystemExit("PauseEvent decoder snapshot fields anchor mismatch")
+          s = s.replace(pause_anchor, pause_fields, 1)
+
+          create_anchor = "                          val event = PauseEvent(nowNs)\n"
+          create_new = """                          val last = synchronized(pipelineEvents) { pipelineEvents.lastOrNull() }
+                                      val event = PauseEvent(nowNs)
+                                      if (last != null) {
+                                          event.decoderInputStatusAtPause = last.decoderInputStatus
+                                          event.decoderOutputStatusAtPause = last.decoderOutputStatus
+                                          event.decoderQueuedAtPause = last.decoderQueuedBuffers
+                                          event.decoderOutputAtPause = last.decoderDequeuedBuffers
+                                          event.decoderQueuedPtsAtPauseUs = last.decoderLastQueuedPtsUs
+                                          event.decoderExtractorPtsAtPauseUs = last.decoderExtractorSamplePtsUs
+                                      }
+          """
+          if s.count(create_anchor) != 1:
+              raise SystemExit("PauseEvent creation snapshot anchor mismatch")
+          s = s.replace(create_anchor, create_new, 1)
+
+          report_anchor = '                              sb.appendLine("  Sesi ${index + 1}: pauseDuration=${if (pauseMs >= 0) "%.1fms".format(pauseMs) else "belum resume"} firstFrameAfterResume=${if (firstFrameMs >= 0) "%.1fms".format(firstFrameMs) else "belum ada frame"}")\n'
+          report_new = report_anchor + """                                      sb.appendLine("    Decoder saat pause: input=${event.decoderInputStatusAtPause} output=${event.decoderOutputStatusAtPause} queued=${event.decoderQueuedAtPause} outputBuffers=${event.decoderOutputAtPause}")
+                                                  sb.appendLine("    PTS saat pause: queued=${event.decoderQueuedPtsAtPauseUs}us extractor=${event.decoderExtractorPtsAtPauseUs}us")
+          """
+          if s.count(report_anchor) != 1:
+              raise SystemExit("Pause report decoder snapshot anchor mismatch")
+          s = s.replace(report_anchor, report_new, 1)
+          p.write_text(s)
+          print("Pause report now preserves the last observed decoder state and PTS without polling MediaCodec.")
+          PY
+
+          echo "Validate pause-time decoder snapshot:"
+          grep -q 'decoderInputStatusAtPause' app/src/main/java/com/cupcake/scrubengine/MainActivity.kt
+          grep -q 'Decoder saat pause' app/src/main/java/com/cupcake/scrubengine/MainActivity.kt
+          echo "Pause-time decoder snapshot validated."
+
       - name: Build debug APK
         run: |
           gradle --no-daemon --stacktrace assembleDebug
