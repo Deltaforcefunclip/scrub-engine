@@ -1398,9 +1398,10 @@ jobs:
                       eng->frameDeltaUs, tickUs - eng->lastPlayWallUs);
                   const int64_t playTargetUs = eng->lastPtsUs >= 0
                       ? eng->lastPtsUs + elapsedUs : -1;"""
-          if s.count(old_clock) != 1:
-              raise SystemExit("Playback wall-clock anchor mismatch")
-          s = s.replace(old_clock, new_clock, 1)
+          if s.count(old_clock) == 1:
+              s = s.replace(old_clock, new_clock, 1)
+          elif s.count(new_clock) != 1:
+              raise SystemExit("Playback wall-clock anchor mismatch: neither baseline nor already-updated block found")
 
           old_success = """                  if (!ok && pts >= 0) {
                       eng->renderOesToScreen(env);
