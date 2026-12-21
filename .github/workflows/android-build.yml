@@ -452,9 +452,7 @@ jobs:
                           uint8_t* buf = AMediaCodec_getInputBuffer(codec, inIdx, &bufSize);
                           ssize_t sampleSize = AMediaExtractor_readSampleData(extractor, buf, bufSize);
                           if (sampleSize < 0) {
-                              AMediaCodec_queueInputBuffer(
-                                  codec, inIdx, 0, 0, 0,
-                                  AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM);
+                              AMediaCodec_queueInputBuffer(codec, inIdx, 0, 0, 0, AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM);
                               inputEos = true;
                           } else {
                               int64_t pts = AMediaExtractor_getSampleTime(extractor);
