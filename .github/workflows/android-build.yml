@@ -2083,6 +2083,54 @@ jobs:
           print("Pending decoder queue flush is now armed only when cancellation interrupts an active frame.")
           PY
 
+      - name: Explicitly flush decoder after playback pause
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          nl = chr(10)
+          native = Path("app/src/main/java/com/cupcake/scrubengine/NativeScrubEngine.kt")
+          n = native.read_text()
+          decl = "    private external fun nativeUpdateLatestSerial(handle: Long, serial: Long)"
+          if n.count(decl) != 1:
+              raise SystemExit("Native serial declaration anchor mismatch")
+          n = n.replace(decl, decl + nl + "    private external fun nativeRequestDecoderFlush(handle: Long)", 1)
+
+          start = n.find("fun cancelInFlightFrame()")
+          end = n.find("private fun cancelPendingScrub()", start)
+          if start < 0 or end < 0:
+              raise SystemExit("Pause cancellation method not found")
+          block_start = n.rfind("    ", 0, start)
+          old_block = n[block_start:end]
+          new_block = (
+              "    fun cancelInFlightFrame() {" + nl +
+              "        cancelPendingScrub()" + nl +
+              "        synchronized(handleLock) {" + nl +
+              "            if (liveHandle != 0L) nativeRequestDecoderFlush(liveHandle)" + nl +
+              "        }" + nl +
+              "    }" + nl + nl +
+              "    "
+          )
+          n = n[:block_start] + new_block + n[end:]
+          native.write_text(n)
+
+          cpp = Path("app/src/main/cpp/scrub_engine.cpp")
+          s = cpp.read_text()
+          anchor = "JNIEXPORT void JNICALL" + nl + "Java_com_cupcake_scrubengine_NativeScrubEngine_nativeOnFrameAvailable"
+          if s.count(anchor) != 1:
+              raise SystemExit("JNI frame callback insertion anchor mismatch")
+          fn = (
+              "JNIEXPORT void JNICALL" + nl +
+              "Java_com_cupcake_scrubengine_NativeScrubEngine_nativeRequestDecoderFlush(JNIEnv*, jobject, jlong handle) {" + nl +
+              "    auto* eng = reinterpret_cast<NativeScrubEngine*>(handle);" + nl +
+              "    if (eng) eng->decoderFlushPending.store(true, std::memory_order_release);" + nl +
+              "}" + nl + nl
+          )
+          s = s.replace(anchor, fn + anchor, 1)
+          cpp.write_text(s)
+          print("Pause now explicitly arms one decoder flush for the next playback frame, even when pause occurs between native calls.")
+          PY
+
       - name: Build debug APK
         run: |
           gradle --no-daemon --stacktrace assembleDebug
