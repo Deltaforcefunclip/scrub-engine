@@ -2254,7 +2254,7 @@ jobs:
               raise SystemExit("Native diagnostic stats array anchor mismatch")
           part = part.replace(old_array, "jlong stats[31] =", 1)
           old_set = "env->SetLongArrayRegion(outStats, 0, 25, stats);"
-          if part.count(old_set) != 1:
+          if part.count(old_set) < 1:
               raise SystemExit("Native diagnostic stats export anchor mismatch")
           export = """stats[25] = eng->diagResumeRequests;
               stats[26] = eng->diagResumeAttempts;
@@ -2263,7 +2263,7 @@ jobs:
               stats[29] = eng->diagResumeTargetUs;
               stats[30] = eng->diagResumeFirstOutputPtsUs;
               env->SetLongArrayRegion(outStats, 0, 31, stats);"""
-          part = part.replace(old_set, export, 1)
+          part = part.replace(old_set, export)
           s = s[:step_start] + part + s[step_end:]
           cpp.write_text(s)
 
