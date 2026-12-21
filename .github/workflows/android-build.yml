@@ -1414,19 +1414,18 @@ jobs:
           if end < 0:
               raise SystemExit("Could not isolate playback callback")
           method = a[start:end]
-          old = """                if (!isPlaying) return@stepFrameInClip
-                val outSourceMs = res.renderedPtsMs"""
-          new = """                if (!isPlaying) return@stepFrameInClip
-                // A single non-blocking decoder poll may only feed input and have
-                // no output ready yet. Retry asynchronously instead of stopping.
-                if (!res.success && !res.isEos && res.renderedPtsMs < 0L) {
-                    handler.postDelayed(playRunnable, 2L)
-                    return@stepFrameInClip
-                }
-                val outSourceMs = res.renderedPtsMs"""
-          if method.count(old) != 1:
-              raise SystemExit("Transient no-output retry anchor mismatch")
-          method = method.replace(old, new, 1)
+          retry_pattern = r"(?m)^([ ]*)if \\(!isPlaying\\) return@stepFrameInClip\\s*\\n([ ]*)val outSourceMs = res\\.renderedPtsMs$"
+          retry_replacement = """\\1if (!isPlaying) return@stepFrameInClip
+          \\2// A single non-blocking decoder poll may only feed input and have
+          \\2// no output ready yet. Retry asynchronously instead of stopping.
+          \\2if (!res.success && !res.isEos && res.renderedPtsMs < 0L) {
+          \\2    handler.postDelayed(playRunnable, 2L)
+          \\2    return@stepFrameInClip
+          \\2}
+          \\2val outSourceMs = res.renderedPtsMs"""
+          method, retry_count = re.subn(retry_pattern, lambda m: retry_replacement.replace("\\1", m.group(1)).replace("\\2", m.group(2)), method, count=1)
+          if retry_count != 1:
+              raise SystemExit("Transient no-output retry regex mismatch")
           main.write_text(a[:start] + method + a[end:])
           print("Playback now performs one non-blocking decoder poll per worker call and retries transient no-output ticks asynchronously.")
           PY
