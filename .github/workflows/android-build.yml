@@ -1065,7 +1065,7 @@ jobs:
               '                          stage("Decoder output wait", pipelineSnap.map { it.decoderOutputWaitMs })\n'
               '                          stage("Output release", pipelineSnap.map { it.decoderReleaseMs })\n'
               '                          stage("OES render", pipelineSnap.map { it.decoderRenderMs })\n'
-              '                          sb.appendLine("  Output timeout count total: " + "$" + "{pipelineSnap.sumOf { it.decoderOutputTimeouts }}")\n'
+              '                          sb.appendLine("  Output timeout count total: ${pipelineSnap.sumOf { it.decoderOutputTimeouts }}")\n'
           )
           a = a.replace(report_anchor, report + report_anchor, 1)
 
