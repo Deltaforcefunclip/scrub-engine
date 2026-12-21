@@ -1170,7 +1170,7 @@ jobs:
         run: |
           echo "Per-call instrumentation is temporarily disabled; existing decoder stage diagnostics remain enabled."
 
-      - name: Throttle preview layout and HUD during playback
+      - name: Throttle preview layout work during playback
         run: |
           python3 - <<'PY'
           from pathlib import Path
@@ -1181,28 +1181,17 @@ jobs:
           if end < 0:
               raise SystemExit("Could not isolate playback method")
           method = s[start:end]
-          old = "\n".join([
-              "                        updateOverlayPreview(mapped)",
-              "                        lastPlaybackUiUpdateWallMs = uiNow",
-              "                    }",
-              "                }",
-              "",
-              "                fitPreviewAspect(activePl.clip.width, activePl.clip.height, activePl.clip.rotationDeg)",
-              '                liveHud.text = "PLAY \\"%.1f\\".format(res.decodeMs)ms • \${if (res.cacheHit) "cache" else "live"}(\${res.cachedCount}f)"'
-          ])
-          new = "\n".join([
-              "                        updateOverlayPreview(mapped)",
-              "                        fitPreviewAspect(activePl.clip.width, activePl.clip.height, activePl.clip.rotationDeg)",
-              '                        liveHud.text = "PLAY \\"%.1f\\".format(res.decodeMs)ms • \${if (res.cacheHit) "cache" else "live"}(\${res.cachedCount}f)"',
-              "                        lastPlaybackUiUpdateWallMs = uiNow",
-              "                    }",
-              "                }"
-          ])
+          old = "                        updateOverlayPreview(mapped)\n                        lastPlaybackUiUpdateWallMs = uiNow"
+          new = "                        updateOverlayPreview(mapped)\n                        fitPreviewAspect(activePl.clip.width, activePl.clip.height, activePl.clip.rotationDeg)\n                        lastPlaybackUiUpdateWallMs = uiNow"
           if method.count(old) != 1:
-              raise SystemExit("Playback layout/HUD throttle anchor mismatch")
+              raise SystemExit("Playback UI gate anchor mismatch")
           method = method.replace(old, new, 1)
+          outside = "                fitPreviewAspect(activePl.clip.width, activePl.clip.height, activePl.clip.rotationDeg)\n"
+          if method.count(outside) != 1:
+              raise SystemExit("Per-frame preview layout anchor mismatch")
+          method = method.replace(outside, "", 1)
           p.write_text(s[:start] + method + s[end:])
-          print("Moved preview layout and live HUD updates into the existing 30Hz playback UI gate.")
+          print("Moved preview aspect/layout work into the existing 30Hz playback UI gate.")
           PY
 
       - name: Build debug APK
