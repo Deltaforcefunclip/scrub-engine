@@ -1612,11 +1612,10 @@ jobs:
           c = cpp.read_text()
           # Earlier incremental-polling patch already limits playback to one decode attempt.
           # Keep that bound; only mark a transient no-output result for Kotlin retry.
-          old_stats = "              stats[4] = decodedFrames > 0 ? decodedFrames - 1 : 0;"
-          new_stats = "              stats[4] = decodedFrames > 0 ? decodedFrames - 1 : (fastPlay && !eos ? -1 : 0);"
-          if c.count(old_stats) != 1:
+          stats_pattern = r"stats\\[4\\]\\s*=\\s*decodedFrames\\s*>\\s*0\\s*\\?\\s*decodedFrames\\s*-\\s*1\\s*:\\s*0\\s*;"
+          c, stats_count = re.subn(stats_pattern, "stats[4] = decodedFrames > 0 ? decodedFrames - 1 : (fastPlay && !eos ? -1 : 0);", c, count=1)
+          if stats_count != 1:
               raise SystemExit("Playback pending-frame diagnostic anchor mismatch")
-          c = c.replace(old_stats, new_stats, 1)
           cpp.write_text(c)
 
           main = Path("app/src/main/java/com/cupcake/scrubengine/MainActivity.kt")
