@@ -2237,11 +2237,13 @@ jobs:
           s = s.replace(fail, fail + """
                       ++eng->diagResumeFailures;""", 1)
 
-          success = "                  eng->inputEos = false;"
-          if s.count(success) != 1:
+          failure_block = s.find("if (!resumeReady) {")
+          failure_return = s.find("return JNI_FALSE;", failure_block)
+          success = "eng->inputEos = false;"
+          success_pos = s.find(success, failure_return)
+          if failure_block < 0 or failure_return < 0 or success_pos < 0:
               raise SystemExit("Resume success counter anchor mismatch")
-          s = s.replace(success, """                  ++eng->diagResumeSuccess;
-          """ + success, 1)
+          s = s[:success_pos] + "++eng->diagResumeSuccess;\\n                  " + s[success_pos:]
 
           step_start = s.index("Java_com_cupcake_scrubengine_NativeScrubEngine_nativeStepFrame(")
           step_end = s.find("\nJNIEXPORT ", step_start + 1)
