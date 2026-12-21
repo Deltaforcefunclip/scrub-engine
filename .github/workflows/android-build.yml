@@ -2131,6 +2131,69 @@ jobs:
           print("Pause now explicitly arms one decoder flush for the next playback frame, even when pause occurs between native calls.")
           PY
 
+      - name: Recreate MediaCodec after playback pause
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path("app/src/main/cpp/scrub_engine.cpp")
+          s = p.read_text()
+          old = """        const int64_t resumeTarget = std::max<int64_t>(0, eng->lastPtsUs + eng->frameDeltaUs);
+                  AMediaExtractor_seekTo(eng->extractor, resumeTarget, AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC);
+                  AMediaCodec_flush(eng->codec);
+                  eng->inputEos = false;
+                  eng->outputEos = false;
+                  eng->lastPlayWallUs = 0;
+              }"""
+          new = """        const int64_t resumeTarget = std::max<int64_t>(0, eng->lastPtsUs + eng->frameDeltaUs);
+                  AMediaExtractor_seekTo(eng->extractor, resumeTarget, AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC);
+
+                  // A flush can leave a surface decoder with stale outstanding buffers
+                  // after a long pause. Recreate the codec against the same output surface.
+                  if (eng->codec) {
+                      AMediaCodec_stop(eng->codec);
+                      AMediaCodec_delete(eng->codec);
+                      eng->codec = nullptr;
+                  }
+
+                  AMediaFormat* resumeFormat = AMediaExtractor_getTrackFormat(eng->extractor, eng->videoTrackIndex);
+                  const char* resumeMime = nullptr;
+                  bool resumeReady = false;
+                  if (resumeFormat &&
+                      AMediaFormat_getString(resumeFormat, AMEDIAFORMAT_KEY_MIME, &resumeMime) &&
+                      resumeMime) {
+                      eng->codec = AMediaCodec_createDecoderByType(resumeMime);
+                      if (eng->codec &&
+                          AMediaCodec_configure(eng->codec, resumeFormat, eng->decoderWindow, nullptr, 0) == AMEDIA_OK &&
+                          AMediaCodec_start(eng->codec) == AMEDIA_OK) {
+                          resumeReady = true;
+                      }
+                  }
+                  if (resumeFormat) AMediaFormat_delete(resumeFormat);
+                  if (!resumeReady) {
+                      if (eng->codec) {
+                          AMediaCodec_delete(eng->codec);
+                          eng->codec = nullptr;
+                      }
+                      return JNI_FALSE;
+                  }
+
+                  eng->inputEos = false;
+                  eng->outputEos = false;
+                  eng->lastPlayWallUs = 0;
+              }"""
+          if s.count(old) != 1:
+              raise SystemExit("Pause decoder flush block anchor mismatch")
+          s = s.replace(old, new, 1)
+          p.write_text(s)
+          print("Pause recovery now recreates MediaCodec and reattaches the existing decoder output surface after seeking.")
+          PY
+
+          echo "Validate pause decoder recreation:"
+          grep -q 'AMediaCodec_createDecoderByType(resumeMime)' app/src/main/cpp/scrub_engine.cpp
+          grep -q 'AMediaCodec_configure(eng->codec, resumeFormat, eng->decoderWindow' app/src/main/cpp/scrub_engine.cpp
+          echo "Pause decoder recreation validated."
+
       - name: Build debug APK
         run: |
           gradle --no-daemon --stacktrace assembleDebug
