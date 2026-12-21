@@ -1430,6 +1430,74 @@ jobs:
           print("Playback now performs one non-blocking decoder poll per worker call and retries transient no-output ticks asynchronously.")
           PY
 
+      - name: Render first frame immediately after clip switch
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("app/src/main/java/com/cupcake/scrubengine/NativeScrubEngine.kt")
+          s = p.read_text()
+          start = s.index("    fun stepFrameInClip(")
+          end = s.find("\n    override fun closeClip()", start)
+          if end < 0:
+              raise SystemExit("Could not isolate stepFrameInClip")
+          method = s[start:end]
+          old = """                val res = FrameStepResult(
+                              clipId = sourceKey,
+                              direction = direction,
+                              success = ok,
+                              renderedPtsMs = if (ok) fallbackSourceMs else -1L,
+                              decodeMs = switchMs,
+                              usedFlush = true,
+                              isEos = false,
+                              framesSkipped = 0,
+                              cacheHit = false,
+                              cachedCount = 0,
+                              switchedClip = true,
+                              clipSwitchMs = switchMs
+                          )
+                          mainHandler.post { onResult(res) }
+                          return@execute"""
+          new = """                var rendered = false
+                          var framePtsMs = -1L
+                          var frameDecodeMs = 0f
+                          var frameEos = false
+                          var frameSkipped = 0
+                          var frameCacheHit = false
+                          var frameCachedCount = 0
+                          if (ok && workerSurface?.isValid == true) {
+                              stepStatsBuffer.fill(0L)
+                              stepStatsBuffer[0] = -1L
+                              rendered = nativeStepFrame(h, direction, stepStatsBuffer)
+                              if (stepStatsBuffer[0] >= 0L) framePtsMs = stepStatsBuffer[0] / 1000L
+                              frameDecodeMs = stepStatsBuffer[1] / 1000f
+                              frameEos = stepStatsBuffer[3] == 1L
+                              frameSkipped = stepStatsBuffer[4].toInt()
+                              frameCacheHit = stepStatsBuffer[7] == 1L
+                              frameCachedCount = stepStatsBuffer[8].toInt()
+                          }
+                          val res = FrameStepResult(
+                              clipId = sourceKey,
+                              direction = direction,
+                              success = rendered,
+                              renderedPtsMs = framePtsMs,
+                              decodeMs = switchMs + frameDecodeMs,
+                              usedFlush = true,
+                              isEos = frameEos,
+                              framesSkipped = frameSkipped,
+                              cacheHit = frameCacheHit,
+                              cachedCount = frameCachedCount,
+                              switchedClip = true,
+                              clipSwitchMs = switchMs
+                          )
+                          mainHandler.post { onResult(res) }
+                          return@execute"""
+          if method.count(old) != 1:
+              raise SystemExit("Clip-switch first-frame block anchor mismatch")
+          method = method.replace(old, new, 1)
+          p.write_text(s[:start] + method + s[end:])
+          print("Clip switch now decodes and presents the initial frame instead of reporting decoder-open as a rendered frame.")
+          PY
+
       - name: Build debug APK
         run: |
           gradle --no-daemon --stacktrace assembleDebug
