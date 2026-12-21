@@ -1735,6 +1735,209 @@ jobs:
           print("Decoder now drains available output before feeding more compressed input.")
           PY
 
+      - name: Capture decoder queue state and buffer flow
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          root = Path("app/src/main/java/com/cupcake/scrubengine")
+          cpp = Path("app/src/main/cpp/scrub_engine.cpp")
+          s = cpp.read_text()
+
+          # Keep the existing timing instrumentation and add state observations
+          # for the first frame after resume. No extra dequeue/poll is introduced.
+          anchor = "    int64_t diagInputWaitUs = 0;\n"
+          if s.count(anchor) != 1:
+              raise SystemExit("Decoder state field anchor mismatch")
+          fields = (
+              "    int32_t diagInputStatus = -999;\n"
+              "    int32_t diagOutputStatus = -999;\n"
+              "    int32_t diagQueuedBuffers = 0;\n"
+              "    int32_t diagDequeuedBuffers = 0;\n"
+              "    int64_t diagLastQueuedPtsUs = -1;\n"
+              "    int64_t diagExtractorSamplePtsUs = -1;\n"
+          )
+          s = s.replace(anchor, anchor + fields, 1)
+
+          start = s.index("    bool decodeNextFrame(")
+          brace = s.find("{", start)
+          depth = 0
+          end = -1
+          for i in range(brace, len(s)):
+              if s[i] == "{": depth += 1
+              elif s[i] == "}":
+                  depth -= 1
+                  if depth == 0:
+                      end = i + 1
+                      break
+          if end < 0: raise SystemExit("Could not isolate decoder function")
+          body = s[start:end]
+
+          input_line = "ssize_t inIdx = AMediaCodec_dequeueInputBuffer(codec, inputWaitUs);"
+          if body.count(input_line) != 1:
+              raise SystemExit("Input dequeue status anchor mismatch")
+          body = body.replace(input_line, input_line + """
+                      diagInputStatus = (int32_t)inIdx;
+          """.rstrip(), 1)
+
+          output_line = "ssize_t outIdx = AMediaCodec_dequeueOutputBuffer(codec, &info, 1000);"
+          if body.count(output_line) != 1:
+              raise SystemExit("Output dequeue status anchor mismatch")
+          body = body.replace(output_line, output_line + """
+                      diagOutputStatus = (int32_t)outIdx;
+                      if (outIdx >= 0) ++diagDequeuedBuffers;
+          """.rstrip(), 1)
+
+          pts_line = "int64_t pts = AMediaExtractor_getSampleTime(extractor);"
+          if body.count(pts_line) != 1:
+              raise SystemExit("Extractor sample PTS anchor mismatch")
+          body = body.replace(pts_line, pts_line + """
+                              diagExtractorSamplePtsUs = pts;
+          """.rstrip(), 1)
+
+          queue_line = "AMediaCodec_queueInputBuffer(codec, inIdx, 0, sampleSize, pts, 0);"
+          if body.count(queue_line) != 1:
+              raise SystemExit("Queued input buffer anchor mismatch")
+          body = body.replace(queue_line, queue_line + """
+                              ++diagQueuedBuffers;
+                              diagLastQueuedPtsUs = pts;
+          """.rstrip(), 1)
+
+          s = s[:start] + body + s[end:]
+
+          step_start = s.index("Java_com_cupcake_scrubengine_NativeScrubEngine_nativeStepFrame(")
+          step_end = s.find("\nJNIEXPORT void JNICALL\nJava_com_cupcake_scrubengine_NativeScrubEngine_nativeCloseClip", step_start)
+          if step_end < 0: raise SystemExit("Could not isolate nativeStepFrame")
+          step = s[step_start:step_end]
+          old_stats = "jlong stats[19] = {-1, 0, 0, 0, 0, 0, 0, 0, (jlong)eng->frameCache.size(), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};"
+          new_stats = "jlong stats[25] = {-1, 0, 0, 0, 0, 0, 0, 0, (jlong)eng->frameCache.size(), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -999, -999, 0, 0, -1, -1};"
+          if step.count(old_stats) != 1:
+              raise SystemExit("Native 19-slot stats array anchor mismatch")
+          step = step.replace(old_stats, new_stats, 1)
+
+          reset_anchor = "    eng->diagCacheCopyUs = 0;\n"
+          reset = (
+              "    eng->diagInputStatus = -999;\n"
+              "    eng->diagOutputStatus = -999;\n"
+              "    eng->diagQueuedBuffers = 0;\n"
+              "    eng->diagDequeuedBuffers = 0;\n"
+              "    eng->diagLastQueuedPtsUs = -1;\n"
+              "    eng->diagExtractorSamplePtsUs = -1;\n"
+          )
+          if step.count(reset_anchor) != 1:
+              raise SystemExit("Decoder state reset anchor mismatch")
+          step = step.replace(reset_anchor, reset_anchor + reset, 1)
+
+          export = (
+              "stats[19] = eng->diagInputStatus;\n"
+              "            stats[20] = eng->diagOutputStatus;\n"
+              "            stats[21] = eng->diagQueuedBuffers;\n"
+              "            stats[22] = eng->diagDequeuedBuffers;\n"
+              "            stats[23] = eng->diagLastQueuedPtsUs;\n"
+              "            stats[24] = eng->diagExtractorSamplePtsUs;\n"
+              "            env->SetLongArrayRegion(outStats, 0, 25, stats);"
+          )
+          old_write = "            env->SetLongArrayRegion(outStats, 0, 19, stats);"
+          if step.count(old_write) < 1:
+              raise SystemExit("Native state stats export anchor mismatch")
+          step = step.replace(old_write, export)
+          s = s[:step_start] + step + s[step_end:]
+          cpp.write_text(s)
+
+          models = root / "CupcakeScrubModels.kt"
+          ms = models.read_text()
+          model_anchor = "    val decoderCacheCopyMs: Float = 0f\n)"
+          if ms.count(model_anchor) != 1:
+              raise SystemExit("FrameStepResult decoder state model anchor mismatch")
+          ms = ms.replace(model_anchor, """    val decoderCacheCopyMs: Float = 0f,
+              val decoderInputStatus: Int = -999,
+              val decoderOutputStatus: Int = -999,
+              val decoderQueuedBuffers: Int = 0,
+              val decoderDequeuedBuffers: Int = 0,
+              val decoderLastQueuedPtsUs: Long = -1L,
+              val decoderExtractorSamplePtsUs: Long = -1L
+          )""", 1)
+          models.write_text(ms)
+
+          native = root / "NativeScrubEngine.kt"
+          ns = native.read_text()
+          if ns.count("private val stepStatsBuffer = LongArray(19)") != 1:
+              raise SystemExit("Kotlin 19-slot step buffer anchor mismatch")
+          ns = ns.replace("private val stepStatsBuffer = LongArray(19)",
+                          "private val stepStatsBuffer = LongArray(25)", 1)
+          map_anchor = "                decoderCacheCopyMs = stepStatsBuffer[18] / 1000f\n"
+          if ns.count(map_anchor) != 1:
+              raise SystemExit("Kotlin decoder state mapping anchor mismatch")
+          ns = ns.replace(map_anchor, """                decoderCacheCopyMs = stepStatsBuffer[18] / 1000f,
+                          decoderInputStatus = stepStatsBuffer[19].toInt(),
+                          decoderOutputStatus = stepStatsBuffer[20].toInt(),
+                          decoderQueuedBuffers = stepStatsBuffer[21].toInt(),
+                          decoderDequeuedBuffers = stepStatsBuffer[22].toInt(),
+                          decoderLastQueuedPtsUs = stepStatsBuffer[23],
+                          decoderExtractorSamplePtsUs = stepStatsBuffer[24]
+          """.rstrip(), 1)
+          native.write_text(ns)
+
+          main = root / "MainActivity.kt"
+          a = main.read_text()
+          event_anchor = "val decoderCacheCopyMs: Float"
+          if a.count(event_anchor) != 1:
+              raise SystemExit("PipelineEvent decoder state field anchor mismatch")
+          a = a.replace(event_anchor, event_anchor + """,
+                              val decoderInputStatus: Int,
+                              val decoderOutputStatus: Int,
+                              val decoderQueuedBuffers: Int,
+                              val decoderDequeuedBuffers: Int,
+                              val decoderLastQueuedPtsUs: Long,
+                              val decoderExtractorSamplePtsUs: Long""", 1)
+
+          sig_anchor = "decoderExtractorAdvanceMs: Float, decoderCacheCopyMs: Float\n"
+          if a.count(sig_anchor) != 1:
+              raise SystemExit("recordPipeline decoder state signature anchor mismatch")
+          a = a.replace(sig_anchor, sig_anchor.rstrip("\n") + """,
+                      decoderInputStatus: Int, decoderOutputStatus: Int,
+                      decoderQueuedBuffers: Int, decoderDequeuedBuffers: Int,
+                      decoderLastQueuedPtsUs: Long, decoderExtractorSamplePtsUs: Long
+          """.rstrip(), 1)
+
+          construct_anchor = "decoderSampleReadMs, decoderQueueInputMs, decoderExtractorAdvanceMs, decoderCacheCopyMs\n"
+          if a.count(construct_anchor) != 1:
+              raise SystemExit("PipelineEvent decoder state constructor anchor mismatch")
+          a = a.replace(construct_anchor, """decoderSampleReadMs, decoderQueueInputMs, decoderExtractorAdvanceMs, decoderCacheCopyMs,
+                                  decoderInputStatus, decoderOutputStatus, decoderQueuedBuffers,
+                                  decoderDequeuedBuffers, decoderLastQueuedPtsUs, decoderExtractorSamplePtsUs
+                          """.rstrip(), 1)
+
+          report_anchor = 'stage("Cache copy", pipelineSnap.map { it.decoderCacheCopyMs })'
+          if a.count(report_anchor) != 1:
+              raise SystemExit("Decoder state report anchor mismatch")
+          a = a.replace(report_anchor, report_anchor + """
+                          sb.appendLine("  Decoder status terakhir: input=${pipelineSnap.lastOrNull()?.decoderInputStatus ?: -999} output=${pipelineSnap.lastOrNull()?.decoderOutputStatus ?: -999}")
+                          sb.appendLine("  Buffer per frame: queued=${pipelineSnap.sumOf { it.decoderQueuedBuffers }} output=${pipelineSnap.sumOf { it.decoderDequeuedBuffers }}")
+                          sb.appendLine("  PTS terakhir: queued=${pipelineSnap.lastOrNull()?.decoderLastQueuedPtsUs ?: -1L}us extractor=${pipelineSnap.lastOrNull()?.decoderExtractorSamplePtsUs ?: -1L}us")
+          """.rstrip(), 1)
+
+          call_anchor = "decoderExtractorAdvanceMs = res.decoderExtractorAdvanceMs,\n                    decoderCacheCopyMs = res.decoderCacheCopyMs"
+          if a.count(call_anchor) != 1:
+              raise SystemExit("recordPipeline decoder state call anchor mismatch")
+          a = a.replace(call_anchor, call_anchor + """,
+                      decoderInputStatus = res.decoderInputStatus,
+                      decoderOutputStatus = res.decoderOutputStatus,
+                      decoderQueuedBuffers = res.decoderQueuedBuffers,
+                      decoderDequeuedBuffers = res.decoderDequeuedBuffers,
+                      decoderLastQueuedPtsUs = res.decoderLastQueuedPtsUs,
+                      decoderExtractorSamplePtsUs = res.decoderExtractorSamplePtsUs""", 1)
+          main.write_text(a)
+          print("Added per-frame decoder status, queue counts, and extractor/queued PTS diagnostics.")
+          PY
+
+          echo "Validate decoder queue-state instrumentation:"
+          grep -q 'decoderInputStatus = stepStatsBuffer\[19\]' app/src/main/java/com/cupcake/scrubengine/NativeScrubEngine.kt
+          grep -q 'Decoder status terakhir' app/src/main/java/com/cupcake/scrubengine/MainActivity.kt
+          grep -q 'diagLastQueuedPtsUs' app/src/main/cpp/scrub_engine.cpp
+          echo "Decoder queue-state instrumentation validated."
+
       - name: Build debug APK
         run: |
           gradle --no-daemon --stacktrace assembleDebug
