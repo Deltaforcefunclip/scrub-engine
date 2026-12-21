@@ -1414,7 +1414,7 @@ jobs:
           if end < 0:
               raise SystemExit("Could not isolate playback callback")
           method = a[start:end]
-          retry_pattern = r"(?m)^([ ]*)if \\(!isPlaying\\) return@stepFrameInClip\\s*\\n([ ]*)val outSourceMs = res\\.renderedPtsMs$"
+          retry_pattern = r"(?m)^([ ]*)if \(!isPlaying\) return@stepFrameInClip\s*\n([ ]*)val outSourceMs = res\.renderedPtsMs$"
           retry_replacement = """\\1if (!isPlaying) return@stepFrameInClip
           \\2// A single non-blocking decoder poll may only feed input and have
           \\2// no output ready yet. Retry asynchronously instead of stopping.
