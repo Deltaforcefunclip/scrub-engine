@@ -1043,16 +1043,64 @@ jobs:
                     decoderOutputTimeouts = res.decoderOutputTimeouts
                 )
           """, 1)
-          report_anchor = '                          stage("Main callback wait", pipelineSnap.map { it.callbackWaitMs })\n'
-          if ms.count(report_anchor) != 1:
+          # Extend the diagnostics collector as well as the event model.
+          signature_old = "fun recordPipeline(queueMs: Float, nativeWallMs: Float, nativeReportedMs: Float, callbackWaitMs: Float) {"
+          signature_new = """fun recordPipeline(
+                      queueMs: Float, nativeWallMs: Float, nativeReportedMs: Float, callbackWaitMs: Float,
+                      decoderInputWaitMs: Float, decoderOutputWaitMs: Float, decoderReleaseMs: Float,
+                      decoderRenderMs: Float, decoderOutputTimeouts: Int
+                  ) {"""
+          if ms.count(signature_old) != 1:
+              raise SystemExit("Pipeline recordPipeline signature anchor mismatch")
+          ms = ms.replace(signature_old, signature_new, 1)
+          construct_old = "pipelineEvents.add(PipelineEvent(queueMs, nativeWallMs, nativeReportedMs, callbackWaitMs))"
+          construct_new = """pipelineEvents.add(PipelineEvent(
+                              queueMs, nativeWallMs, nativeReportedMs, callbackWaitMs,
+                              decoderInputWaitMs, decoderOutputWaitMs, decoderReleaseMs,
+                              decoderRenderMs, decoderOutputTimeouts
+                          ))"""
+          if ms.count(construct_old) != 1:
+              raise SystemExit("PipelineEvent collector constructor anchor mismatch")
+          ms = ms.replace(construct_old, construct_new, 1)
+
+          # Match the report line independent of indentation in the restored source.
+          report_matches = list(re.finditer(r'(?m)^(\\s*)stage\\("Main callback wait", pipelineSnap\\.map \\{ it\\.callbackWaitMs \\}\\)\\s*          ms = ms.replace("res.mainCallbackWaitMs\n", "res.mainCallbackWaitMs\n", 1)
+          ms = ms.replace("                    nativeReportedMs = res.decodeMs,\n                    callbackWaitMs = res.mainCallbackWaitMs\n", """                    nativeReportedMs = res.decodeMs,
+                                  callbackWaitMs = res.mainCallbackWaitMs,
+                                  decoderInputWaitMs = res.decoderInputWaitMs,
+                                  decoderOutputWaitMs = res.decoderOutputWaitMs,
+                                  decoderReleaseMs = res.decoderReleaseMs,
+                                  decoderRenderMs = res.decoderRenderMs,
+                                  decoderOutputTimeouts = res.decoderOutputTimeouts
+          """, 1)
+          main.write_text(ms)
+          print("Added per-call native decoder wait/release/render metrics to playback diagnostics.")
+          PY
+
+      - name: Build debug APK
+        run: |
+          gradle --no-daemon --stacktrace assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: cupcake-scrub-engine-debug
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
+, ms))
+          if len(report_matches) != 1:
               raise SystemExit("Pipeline report decoder insertion anchor mismatch")
-          report = """                          stage("Decoder input wait", pipelineSnap.map { it.decoderInputWaitMs })
-                                      stage("Decoder output wait", pipelineSnap.map { it.decoderOutputWaitMs })
-                                      stage("Output release", pipelineSnap.map { it.decoderReleaseMs })
-                                      stage("OES render", pipelineSnap.map { it.decoderRenderMs })
-                                      sb.appendLine("  Output timeout count total: ${pipelineSnap.sumOf { it.decoderOutputTimeouts }}")
-          """
-          ms = ms.replace(report_anchor, report + report_anchor, 1)
+          rm = report_matches[0]
+          indent = rm.group(1)
+          report = (
+              indent + 'stage("Decoder input wait", pipelineSnap.map { it.decoderInputWaitMs })\\n' +
+              indent + 'stage("Decoder output wait", pipelineSnap.map { it.decoderOutputWaitMs })\\n' +
+              indent + 'stage("Output release", pipelineSnap.map { it.decoderReleaseMs })\\n' +
+              indent + 'stage("OES render", pipelineSnap.map { it.decoderRenderMs })\\n' +
+              indent + 'sb.appendLine("  Output timeout count total: ${pipelineSnap.sumOf { it.decoderOutputTimeouts }}")\\n'
+          )
+          ms = ms[:rm.start()] + report + ms[rm.start():]
           ms = ms.replace("res.mainCallbackWaitMs\n", "res.mainCallbackWaitMs\n", 1)
           ms = ms.replace("                    nativeReportedMs = res.decodeMs,\n                    callbackWaitMs = res.mainCallbackWaitMs\n", """                    nativeReportedMs = res.decodeMs,
                                   callbackWaitMs = res.mainCallbackWaitMs,
