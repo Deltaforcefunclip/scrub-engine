@@ -368,18 +368,15 @@ jobs:
           if s.count(old_call) != 1:
               raise SystemExit("Fast-play bounded call anchor mismatch")
           s = s.replace(old_call, new_call, 1)
-          old_no_frame = """                      if (!gotFrame) {
-                                  eos = frameEos;
-                                  if (eos) break;
-                                  continue;
-                              }"""
-          new_no_frame = """                      if (!gotFrame) {
-                                  eos = frameEos;
-                                  break;
-                              }"""
-          if s.count(old_no_frame) != 1:
+          no_frame_pattern = r"if \\(!gotFrame\\) \\{\\s*eos = frameEos;\\s*if \\(eos\\) break;\\s*continue;\\s*\\}"
+          s, no_frame_count = re.subn(
+              no_frame_pattern,
+              "if (!gotFrame) {\\n                          eos = frameEos;\\n                          break;\\n                      }",
+              s,
+              count=1
+          )
+          if no_frame_count != 1:
               raise SystemExit("Fast-play no-output retry anchor mismatch")
-          s = s.replace(old_no_frame, new_no_frame, 1)
           p.write_text(s)
           print("Playback decoder work is now bounded to 12 non-blocking input/output polls per UI tick; no-output ticks return immediately.")
           PY
