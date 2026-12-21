@@ -2202,16 +2202,16 @@ jobs:
 
           cpp = Path("app/src/main/cpp/scrub_engine.cpp")
           s = cpp.read_text()
-          field = "    int64_t diagInputWaitUs = 0;\\n"
+          field = "    int64_t diagInputWaitUs = 0;\n"
           if s.count(field) != 1:
               raise SystemExit("Pause recovery diagnostic field anchor mismatch")
           extra = (
-              "    int32_t diagResumeRequests = 0;\\n"
-              "    int32_t diagResumeAttempts = 0;\\n"
-              "    int32_t diagResumeSuccess = 0;\\n"
-              "    int32_t diagResumeFailures = 0;\\n"
-              "    int64_t diagResumeTargetUs = -1;\\n"
-              "    int64_t diagResumeFirstOutputPtsUs = -1;\\n"
+              "    int32_t diagResumeRequests = 0;\n"
+              "    int32_t diagResumeAttempts = 0;\n"
+              "    int32_t diagResumeSuccess = 0;\n"
+              "    int32_t diagResumeFailures = 0;\n"
+              "    int64_t diagResumeTargetUs = -1;\n"
+              "    int64_t diagResumeFirstOutputPtsUs = -1;\n"
           )
           s = s.replace(field, field + extra, 1)
 
@@ -2244,7 +2244,7 @@ jobs:
           """ + success, 1)
 
           step_start = s.index("Java_com_cupcake_scrubengine_NativeScrubEngine_nativeStepFrame(")
-          step_end = s.find("\\nJNIEXPORT ", step_start + 1)
+          step_end = s.find("\nJNIEXPORT ", step_start + 1)
           if step_end < 0: raise SystemExit("nativeStepFrame end not found")
           part = s[step_start:step_end]
           old_array = "jlong stats[25] ="
@@ -2340,7 +2340,7 @@ jobs:
           report = 'sb.appendLine("  PTS terakhir: queued='
           idx = a.find(report)
           if idx < 0: raise SystemExit("Pause recovery report anchor mismatch")
-          line_end = a.find("\\n", idx)
+          line_end = a.find("\n", idx)
           if line_end < 0: raise SystemExit("Pause recovery report line malformed")
           a = a[:line_end] + '''
                           sb.appendLine("  Resume native: request=${pipelineSnap.lastOrNull()?.decoderResumeRequests ?: 0} attempt=${pipelineSnap.lastOrNull()?.decoderResumeAttempts ?: 0} success=${pipelineSnap.lastOrNull()?.decoderResumeSuccess ?: 0} fail=${pipelineSnap.lastOrNull()?.decoderResumeFailures ?: 0}")
