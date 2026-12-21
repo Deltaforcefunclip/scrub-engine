@@ -1498,6 +1498,95 @@ jobs:
           print("Clip switch now decodes and presents the initial frame instead of reporting decoder-open as a rendered frame.")
           PY
 
+      - name: Render first frame on initial scrub after source switch
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("app/src/main/java/com/cupcake/scrubengine/NativeScrubEngine.kt")
+          s = p.read_text()
+          start = s.index("    private fun drainScrubQueue()")
+          end = s.find("\n    override fun stepFrameInClip(", start)
+          if end < 0:
+              raise SystemExit("Could not isolate drainScrubQueue")
+          method = s[start:end]
+          old = """                        val res = ScrubFrameResult(
+                                      clipId = req.sourceKey,
+                                      mode = req.mode,
+                                      success = ok,
+                                      targetMs = req.targetSourceMs,
+                                      renderedPtsMs = if (ok) req.targetSourceMs else -1L,
+                                      decodeMs = switchMs,
+                                      usedFlush = true,
+                                      isEos = false,
+                                      framesSkipped = 0,
+                                      aborted = false,
+                                      dedupSkipped = false,
+                                      serial = req.serial,
+                                      cacheHit = false,
+                                      cachedCount = 0,
+                                      switchedClip = true,
+                                      clipSwitchMs = switchMs,
+                                      timelinePosMs = req.timelinePosMs,
+                                      clipSegmentId = req.clipSegmentId
+                                  )
+                                  scrubCallback?.let { cb -> mainHandler.post { cb(res) } }
+                                  continue"""
+          new = """                        var rendered = false
+                                  var framePtsMs = -1L
+                                  var frameDecodeMs = 0f
+                                  var frameUsedFlush = true
+                                  var frameEos = false
+                                  var frameSkipped = 0
+                                  var frameAborted = false
+                                  var frameDedupSkipped = false
+                                  var frameCacheHit = false
+                                  var frameCachedCount = 0
+                                  if (ok && workerSurface?.isValid == true) {
+                                      scrubStatsBuffer.fill(0L)
+                                      scrubStatsBuffer[0] = -1L
+                                      rendered = nativeScrubTo(
+                                          h, req.targetSourceMs * 1000L, req.mode.nativeValue,
+                                          req.serial, req.forceFlush, scrubStatsBuffer
+                                      )
+                                      if (scrubStatsBuffer[0] >= 0L) framePtsMs = scrubStatsBuffer[0] / 1000L
+                                      frameDecodeMs = scrubStatsBuffer[1] / 1000f
+                                      frameUsedFlush = frameUsedFlush || scrubStatsBuffer[2] == 1L
+                                      frameEos = scrubStatsBuffer[3] == 1L
+                                      frameSkipped = scrubStatsBuffer[4].toInt()
+                                      frameAborted = scrubStatsBuffer[5] == 1L
+                                      frameDedupSkipped = scrubStatsBuffer[6] == 1L
+                                      frameCacheHit = scrubStatsBuffer[7] == 1L
+                                      frameCachedCount = scrubStatsBuffer[8].toInt()
+                                  }
+                                  val res = ScrubFrameResult(
+                                      clipId = req.sourceKey,
+                                      mode = req.mode,
+                                      success = rendered,
+                                      targetMs = req.targetSourceMs,
+                                      renderedPtsMs = framePtsMs,
+                                      decodeMs = switchMs + frameDecodeMs,
+                                      usedFlush = frameUsedFlush,
+                                      isEos = frameEos,
+                                      framesSkipped = frameSkipped,
+                                      aborted = frameAborted,
+                                      dedupSkipped = frameDedupSkipped,
+                                      serial = req.serial,
+                                      cacheHit = frameCacheHit,
+                                      cachedCount = frameCachedCount,
+                                      switchedClip = true,
+                                      clipSwitchMs = switchMs,
+                                      timelinePosMs = req.timelinePosMs,
+                                      clipSegmentId = req.clipSegmentId
+                                  )
+                                  scrubCallback?.let { cb -> mainHandler.post { cb(res) } }
+                                  continue"""
+          if method.count(old) != 1:
+              raise SystemExit("Initial scrub source-switch block anchor mismatch")
+          method = method.replace(old, new, 1)
+          p.write_text(s[:start] + method + s[end:])
+          print("Initial scrub after opening a source now performs a real decode/render and reports actual frame statistics.")
+          PY
+
       - name: Build debug APK
         run: |
           gradle --no-daemon --stacktrace assembleDebug
