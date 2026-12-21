@@ -1385,38 +1385,26 @@ jobs:
               raise SystemExit("Playback inner poll bound anchor mismatch")
           s = s.replace(old_call, "env, true, &candidatePts, &frameEos, true, -1, playTargetUs, 1, 0);", 1)
 
-          old_clock = """                  const int64_t tickUs = nowUs();
-                  const int64_t elapsedUs = eng->lastPlayWallUs > 0
-                      ? std::max<int64_t>(eng->frameDeltaUs, tickUs - eng->lastPlayWallUs)
-                      : eng->frameDeltaUs;
-                  eng->lastPlayWallUs = tickUs;
-                  const int64_t playTargetUs = eng->lastPtsUs >= 0
-                      ? eng->lastPtsUs + elapsedUs : -1;"""
-          new_clock = """                  const int64_t tickUs = nowUs();
-                  if (eng->lastPlayWallUs <= 0) eng->lastPlayWallUs = tickUs;
-                  const int64_t elapsedUs = std::max<int64_t>(
-                      eng->frameDeltaUs, tickUs - eng->lastPlayWallUs);
-                  const int64_t playTargetUs = eng->lastPtsUs >= 0
-                      ? eng->lastPtsUs + elapsedUs : -1;"""
-          if s.count(old_clock) == 1:
-              s = s.replace(old_clock, new_clock, 1)
-          elif s.count(new_clock) != 1:
-              raise SystemExit("Playback wall-clock anchor mismatch: neither baseline nor already-updated block found")
+          clock_pattern = r"(?s)([ ]*)const int64_t tickUs = nowUs\\(\\);.*?([ ]*)const int64_t playTargetUs = eng->lastPtsUs >= 0\\s*\\? eng->lastPtsUs \\+ elapsedUs : -1;"
+          clock_replacement = """\\1const int64_t tickUs = nowUs();
+          if (eng->lastPlayWallUs <= 0) eng->lastPlayWallUs = tickUs;
+          const int64_t elapsedUs = std::max<int64_t>(
+              eng->frameDeltaUs, tickUs - eng->lastPlayWallUs);
+          const int64_t playTargetUs = eng->lastPtsUs >= 0
+              ? eng->lastPtsUs + elapsedUs : -1;"""
+          s, clock_count = re.subn(clock_pattern, lambda m: clock_replacement.replace("\\1", m.group(1)), s, count=1)
+          if clock_count != 1:
+              raise SystemExit("Playback wall-clock block regex mismatch")
 
-          old_success = """                  if (!ok && pts >= 0) {
-                      eng->renderOesToScreen(env);
-                      ok = true;
-                  }
-              } else {"""
-          new_success = """                  if (!ok && pts >= 0) {
-                      eng->renderOesToScreen(env);
-                      ok = true;
-                  }
-                  if (ok) eng->lastPlayWallUs = tickUs;
-              } else {"""
-          if s.count(old_success) != 1:
-              raise SystemExit("Playback successful-frame clock anchor mismatch")
-          s = s.replace(old_success, new_success, 1)
+          success_pattern = r"(?s)([ ]*)if \\(!ok && pts >= 0\\) \\{.*?\\n([ ]*)\\}\\s*\\n([ ]*)\\} else \\{"
+          def add_success_clock(m):
+              indent, close_indent, else_indent = m.groups()
+              block = m.group(0)
+              block = block[:block.rfind("} else {")] + close_indent + "    if (ok) eng->lastPlayWallUs = tickUs;\\n" + else_indent + "} else {"
+              return block
+          s, success_count = re.subn(success_pattern, add_success_clock, s, count=1)
+          if success_count != 1:
+              raise SystemExit("Playback successful-frame clock regex mismatch")
           cpp.write_text(s)
 
           main = Path("app/src/main/java/com/cupcake/scrubengine/MainActivity.kt")
