@@ -1199,14 +1199,15 @@ jobs:
           b=b.replace("const int64_t renderStartUs = nowUs();","++diagRenderCalls;\n                        const int64_t renderStartUs = nowUs();",1)
           b=replace1(b,"diagRenderUs += nowUs() - renderStartUs;","render sum")
           b=b.replace("diagRenderUs += nowUs() - renderStartUs;","const int64_t renderElapsedUs = nowUs() - renderStartUs;\n                        diagRenderUs += renderElapsedUs;\n                        diagMaxRenderUs = std::max(diagMaxRenderUs, renderElapsedUs);",1)
-          extra=[("AMediaCodec_getInputBuffer(codec, inIdx, &bufSize);","diagInputBufferUs","diagInputBufferCalls","diagMaxInputBufferUs","getInput"),
-                 ("AMediaExtractor_readSampleData(extractor, buf, bufSize);","diagSampleReadUs","diagSampleReadCalls","diagMaxSampleReadUs","sampleRead"),
-                 ("AMediaExtractor_advance(extractor);","diagExtractorAdvanceUs","diagAdvanceCalls","diagMaxAdvanceUs","advance")]
-          for token,total,cnt,mx,label in extra:
-              if b.count(token)!=1: raise SystemExit(label+" call anchor mismatch")
-              pos=b.index(token); ls=b.rfind("\n",0,pos)+1; le=b.find("\n",pos)
+          extra=[("AMediaCodec_getInputBuffer","diagInputBufferUs","diagInputBufferCalls","diagMaxInputBufferUs","getInput"),
+                 ("AMediaExtractor_readSampleData","diagSampleReadUs","diagSampleReadCalls","diagMaxSampleReadUs","sampleRead"),
+                 ("AMediaExtractor_advance","diagExtractorAdvanceUs","diagAdvanceCalls","diagMaxAdvanceUs","advance")]
+          for func,total,cnt,mx,label in extra:
+              matches=list(re.finditer(r"[^;\\n]*"+func+r"\\s*\\([^;\\n]*;",b))
+              if len(matches)!=1: raise SystemExit(label+" call anchor mismatch: "+str(len(matches)))
+              m=matches[0]; ls=b.rfind("\\n",0,m.start())+1; le=m.end()
               line=b[ls:le]; ind=line[:len(line)-len(line.lstrip())]; v=label+"StartUs"
-              wrapped=ind+"++"+cnt+";\n"+ind+"const int64_t "+v+" = nowUs();\n"+line+"\n"+ind+"const int64_t "+label+"ElapsedUs = nowUs() - "+v+";\n"+ind+total+" += "+label+"ElapsedUs;\n"+ind+mx+" = std::max("+mx+", "+label+"ElapsedUs);"
+              wrapped=ind+"++"+cnt+";\\n"+ind+"const int64_t "+v+" = nowUs();\\n"+line+"\\n"+ind+"const int64_t "+label+"ElapsedUs = nowUs() - "+v+";\\n"+ind+total+" += "+label+"ElapsedUs;\\n"+ind+mx+" = std::max("+mx+", "+label+"ElapsedUs);"
               b=b[:ls]+wrapped+b[le:]
           q="const int64_t queueStartUs = nowUs();"
           if b.count(q)!=2: raise SystemExit("queueInput call anchor mismatch")
