@@ -1918,7 +1918,7 @@ jobs:
                           sb.appendLine("  PTS terakhir: queued=${pipelineSnap.lastOrNull()?.decoderLastQueuedPtsUs ?: -1L}us extractor=${pipelineSnap.lastOrNull()?.decoderExtractorSamplePtsUs ?: -1L}us")
           """.rstrip(), 1)
 
-          call_anchor = "decoderExtractorAdvanceMs = res.decoderExtractorAdvanceMs,\n                    decoderCacheCopyMs = res.decoderCacheCopyMs"
+          call_anchor = "decoderCacheCopyMs = res.decoderCacheCopyMs"
           if a.count(call_anchor) != 1:
               raise SystemExit("recordPipeline decoder state call anchor mismatch")
           a = a.replace(call_anchor, call_anchor + """,
