@@ -1263,9 +1263,11 @@ jobs:
           anchor="decoderExtractorAdvanceMs: Float, decoderCacheCopyMs: Float"
           if a.count(anchor)!=1: raise SystemExit("recordPipeline signature mismatch")
           a=a.replace(anchor,anchor+",\n                      "+", ".join(p+": "+t for p,t in props),1)
-          anchor="decoderSampleReadMs, decoderQueueInputMs, decoderExtractorAdvanceMs, decoderCacheCopyMs\n                          ))"
-          if a.count(anchor)!=1: raise SystemExit("PipelineEvent constructor mismatch")
-          a=a.replace(anchor,"decoderSampleReadMs, decoderQueueInputMs, decoderExtractorAdvanceMs, decoderCacheCopyMs,\n                              "+", ".join(p for p,t in props)+"\n                          ))",1)
+          constructor_pattern = r"(decoderCacheCopyMs)(\s*\n\s*\)\))"
+          def extend_constructor(match):
+              return match.group(1) + ",\n                              " + ", ".join(p for p,t in props) + match.group(2)
+          a, constructor_count = re.subn(constructor_pattern, extend_constructor, a, count=1)
+          if constructor_count != 1: raise SystemExit("PipelineEvent constructor mismatch")
           anchor="decoderExtractorAdvanceMs = res.decoderExtractorAdvanceMs,\n                    decoderCacheCopyMs = res.decoderCacheCopyMs"
           if a.count(anchor)!=1: raise SystemExit("recordPipeline args mismatch")
           a=a.replace(anchor,anchor+",\n"+",\n".join("                    "+p+" = res."+p for p,t in props),1)
