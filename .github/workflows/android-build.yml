@@ -2357,6 +2357,35 @@ jobs:
           grep -q 'Resume native:' app/src/main/java/com/cupcake/scrubengine/MainActivity.kt
           echo "Pause recovery instrumentation validated."
 
+      - name: Capture first decoder output after resume
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path("app/src/main/cpp/scrub_engine.cpp")
+          s = p.read_text()
+          start = s.find("bool decodeNextFrame(")
+          end = s.find("\n    void destroy", start)
+          if start < 0 or end < 0:
+              raise SystemExit("decodeNextFrame diagnostic range mismatch")
+          part = s[start:end]
+          anchor = "                  if (outIdx >= 0) {"
+          if part.count(anchor) != 1:
+              raise SystemExit("First decoder output diagnostic anchor mismatch")
+          capture = (
+              anchor + "\n" +
+              "                      if (info.size > 0 && diagResumeSuccess > 0 && diagResumeFirstOutputPtsUs < 0) {\n" +
+              "                          diagResumeFirstOutputPtsUs = info.presentationTimeUs;\n" +
+              "                      }"
+          )
+          part = part.replace(anchor, capture, 1)
+          s = s[:start] + part + s[end:]
+          p.write_text(s)
+          print("Resume diagnostics now capture the first actual MediaCodec output PTS after each successful codec recreation.")
+          PY
+
+          grep -q 'diagResumeFirstOutputPtsUs = info.presentationTimeUs' app/src/main/cpp/scrub_engine.cpp
+
       - name: Build debug APK
         run: |
           gradle --no-daemon --stacktrace assembleDebug
