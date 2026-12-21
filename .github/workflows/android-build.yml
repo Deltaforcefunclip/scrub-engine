@@ -295,7 +295,7 @@ jobs:
                   eng->lastPlayWallUs = tickUs;
                   const int64_t playTargetUs = eng->lastPtsUs >= 0
                       ? eng->lastPtsUs + elapsedUs : -1;
-                  while (decodedFrames < 12) {
+                  while (decodedFrames < 4) {
                       int64_t candidatePts = -1;
                       bool frameEos = false;
                       bool gotFrame = eng->decodeNextFrame(
@@ -365,7 +365,7 @@ jobs:
               raise SystemExit("Decoder input wait anchor mismatch")
           s = s.replace("AMediaCodec_dequeueInputBuffer(codec, 2000)", "AMediaCodec_dequeueInputBuffer(codec, inputWaitUs)", 1)
           old_call = "env, true, &candidatePts, &frameEos, true, -1, playTargetUs);"
-          new_call = "env, true, &candidatePts, &frameEos, true, -1, playTargetUs, 12, 0);"
+          new_call = "env, true, &candidatePts, &frameEos, true, -1, playTargetUs, 4, 0);"
           if s.count(old_call) != 1:
               raise SystemExit("Fast-play bounded call anchor mismatch")
           s = s.replace(old_call, new_call, 1)
