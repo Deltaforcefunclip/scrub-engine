@@ -1695,22 +1695,16 @@ jobs:
           p = Path("app/src/main/cpp/scrub_engine.cpp")
           s = p.read_text()
           start = s.index("    bool decodeNextFrame(")
-          end = s.find("\n    void destroy(JNIEnv* env)", start)
-          if end < 0:
-              raise SystemExit("Could not isolate decodeNextFrame")
-
-          body = s[start:end]
-          feed_token = "if (!inputEos) {"
-          output_token = "if (outIdx >= 0) {"
-          if body.count(feed_token) != 1 or body.count(output_token) != 1:
-              raise SystemExit("Decoder feed/output block anchors mismatch")
+          brace = s.find("{", start)
+          if brace < 0:
+              raise SystemExit("decodeNextFrame opening brace missing")
 
           def block_end(text, opening):
-              brace = text.find("{", opening)
-              if brace < 0:
+              brace_pos = text.find("{", opening)
+              if brace_pos < 0:
                   raise SystemExit("Missing block opening brace")
               depth = 0
-              for i in range(brace, len(text)):
+              for i in range(brace_pos, len(text)):
                   if text[i] == "{":
                       depth += 1
                   elif text[i] == "}":
@@ -1719,6 +1713,13 @@ jobs:
                           return i + 1
               raise SystemExit("Unbalanced decoder block")
 
+          fn_end = block_end(s, start)
+          body = s[start:fn_end]
+          feed_token = "if (!inputEos) {"
+          output_token = "if (outIdx >= 0) {"
+          if body.count(feed_token) != 1 or body.count(output_token) != 1:
+              raise SystemExit("Decoder feed/output block anchors mismatch")
+
           feed_start = body.index(feed_token)
           feed_end = block_end(body, feed_start)
           feed_block = body[feed_start:feed_end]
@@ -1726,13 +1727,12 @@ jobs:
 
           output_start = body.index(output_token)
           output_end = block_end(body, output_start)
-          # Consume already-produced output first. Only submit another compressed
-          # sample when no output buffer was available on this polling pass.
+          # Drain a ready output before submitting another compressed sample.
           body = body[:output_end] + "\n            " + feed_block.strip() + body[output_end:]
 
-          s = s[:start] + body + s[end:]
+          s = s[:start] + body + s[fn_end:]
           p.write_text(s)
-          print("Decoder now drains available output before queueing more compressed input, avoiding input-side backpressure after long pauses.")
+          print("Decoder now drains available output before feeding more compressed input.")
           PY
 
       - name: Build debug APK
