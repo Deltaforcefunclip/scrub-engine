@@ -350,6 +350,7 @@ jobs:
           # A no-output decoder call must not spin 250 polls or repeat indefinitely.
           python3 - <<'PY'
           from pathlib import Path
+          import re
           p = Path("app/src/main/cpp/scrub_engine.cpp")
           s = p.read_text()
           old_sig = "bool present = true, int64_t cacheFromUs = -1, int64_t presentAtOrAfterUs = -1) {"
