@@ -1025,12 +1025,12 @@ jobs:
 
           main = root / "MainActivity.kt"
           ms = main.read_text()
-          event_matches = list(re.finditer(r"(?m)^(\\s*)val callbackWaitMs: Float\\s*$", ms))
+          event_matches = list(re.finditer(r"(?m)^(\s*)val callbackWaitMs: Float\s*$", ms))
           if len(event_matches) != 1:
               raise SystemExit("PipelineEvent decoder fields anchor mismatch")
           event_match = event_matches[0]
           event_indent = event_match.group(1)
-          event_replacement = event_indent + "val callbackWaitMs: Float,\\n" + event_indent + "val decoderInputWaitMs: Float,\\n" + event_indent + "val decoderOutputWaitMs: Float,\\n" + event_indent + "val decoderReleaseMs: Float,\\n" + event_indent + "val decoderRenderMs: Float,\\n" + event_indent + "val decoderOutputTimeouts: Int"
+          event_replacement = event_indent + "val callbackWaitMs: Float,\n" + event_indent + "val decoderInputWaitMs: Float,\n" + event_indent + "val decoderOutputWaitMs: Float,\n" + event_indent + "val decoderReleaseMs: Float,\n" + event_indent + "val decoderRenderMs: Float,\n" + event_indent + "val decoderOutputTimeouts: Int"
           ms = ms[:event_match.start()] + event_replacement + ms[event_match.end():]
           call_old = "                          callbackWaitMs\n"
           if ms.count(call_old) != 1:
