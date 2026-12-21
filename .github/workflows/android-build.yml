@@ -1587,6 +1587,21 @@ jobs:
           print("Initial scrub after opening a source now performs a real decode/render and reports actual frame statistics.")
           PY
 
+      - name: Use fully non-blocking decoder output polling
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("app/src/main/cpp/scrub_engine.cpp")
+          s = p.read_text()
+          old = "AMediaCodec_dequeueOutputBuffer(codec, &info, 1000)"
+          new = "AMediaCodec_dequeueOutputBuffer(codec, &info, 0)"
+          if s.count(old) != 1:
+              raise SystemExit("Non-blocking output poll anchor mismatch")
+          s = s.replace(old, new, 1)
+          p.write_text(s)
+          print("Decoder output polling is now non-blocking; Kotlin's bounded asynchronous retry controls pacing.")
+          PY
+
       - name: Build debug APK
         run: |
           gradle --no-daemon --stacktrace assembleDebug
