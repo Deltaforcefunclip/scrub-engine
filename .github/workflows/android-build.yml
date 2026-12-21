@@ -1436,8 +1436,8 @@ jobs:
           from pathlib import Path
           p = Path("app/src/main/java/com/cupcake/scrubengine/NativeScrubEngine.kt")
           s = p.read_text()
-          start = s.index("    fun stepFrameInClip(")
-          end = s.find("\n    override fun closeClip()", start)
+          start = s.index("    override fun stepFrameInClip(")
+          end = s.find("\\n    override fun closeClip()", start)
           if end < 0:
               raise SystemExit("Could not isolate stepFrameInClip")
           method = s[start:end]
