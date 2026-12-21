@@ -1662,6 +1662,31 @@ jobs:
           print("Native catch-up is capped at 12 decode attempts per call; transient no-output results retry asynchronously without stopping playback.")
           PY
 
+      - name: Restore bounded decoder wait for stable playback resume
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          cpp = Path("app/src/main/cpp/scrub_engine.cpp")
+          c = cpp.read_text()
+          nonblocking = "AMediaCodec_dequeueOutputBuffer(codec, &info, 0)"
+          bounded = "AMediaCodec_dequeueOutputBuffer(codec, &info, 1000)"
+          if c.count(nonblocking) != 1:
+              raise SystemExit("Expected exactly one non-blocking output dequeue call.")
+          c = c.replace(nonblocking, bounded, 1)
+          cpp.write_text(c)
+
+          main = Path("app/src/main/java/com/cupcake/scrubengine/MainActivity.kt")
+          a = main.read_text()
+          old = "if (playbackPendingRetries <= 200)"
+          new = "if (playbackPendingRetries <= 60)"
+          if a.count(old) != 1:
+              raise SystemExit("Playback pending retry limit anchor mismatch.")
+          a = a.replace(old, new, 1)
+          main.write_text(a)
+          print("Restored a bounded 1ms MediaCodec output wait and capped transient resume retries to 60 (about 240ms).")
+          PY
+
       - name: Build debug APK
         run: |
           gradle --no-daemon --stacktrace assembleDebug
