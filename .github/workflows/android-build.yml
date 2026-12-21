@@ -889,6 +889,219 @@ jobs:
           print(f"Added pause/resume timing, first valid frame latency, and explicit unavailable decoder/cache snapshots; resume sites={resume_count}.")
           PY
 
+      - name: Add native decoder stage diagnostics
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          cpp = Path("app/src/main/cpp/scrub_engine.cpp")
+          s = cpp.read_text()
+
+          # Per-request native stage accumulators. These are observational only:
+          # codec dequeue timeouts and decoder behavior remain unchanged.
+          field_anchor = "    bool inputEos = false;\n"
+          if s.count(field_anchor) != 1:
+              raise SystemExit("Native decoder diagnostic field anchor mismatch")
+          fields = """    int64_t diagInputWaitUs = 0;
+              int64_t diagOutputWaitUs = 0;
+              int64_t diagReleaseUs = 0;
+              int64_t diagRenderUs = 0;
+              int32_t diagOutputTimeouts = 0;
+          """
+          s = s.replace(field_anchor, field_anchor + fields, 1)
+
+          # Instrument only decodeNextFrame; no extra codec polling is introduced.
+          fn_start = s.index("    bool decodeNextFrame(")
+          fn_end = s.find("\n    void destroy(", fn_start)
+          if fn_end < 0:
+              raise SystemExit("Could not isolate decodeNextFrame")
+          body = s[fn_start:fn_end]
+
+          replacements = [
+              (
+                  "                ssize_t inIdx = AMediaCodec_dequeueInputBuffer(codec, 2000);\n",
+                  "                const int64_t inputWaitStartUs = nowUs();\n"
+                  "                ssize_t inIdx = AMediaCodec_dequeueInputBuffer(codec, 2000);\n"
+                  "                diagInputWaitUs += nowUs() - inputWaitStartUs;\n"
+              ),
+              (
+                  "            ssize_t outIdx = AMediaCodec_dequeueOutputBuffer(codec, &info, 8000);\n",
+                  "            const int64_t outputWaitStartUs = nowUs();\n"
+                  "            ssize_t outIdx = AMediaCodec_dequeueOutputBuffer(codec, &info, 8000);\n"
+                  "            diagOutputWaitUs += nowUs() - outputWaitStartUs;\n"
+                  "            if (outIdx == AMEDIACODEC_INFO_TRY_AGAIN_LATER) ++diagOutputTimeouts;\n"
+              ),
+              (
+                  "                AMediaCodec_releaseOutputBuffer(codec, outIdx, render);\n",
+                  "                const int64_t releaseStartUs = nowUs();\n"
+                  "                AMediaCodec_releaseOutputBuffer(codec, outIdx, render);\n"
+                  "                diagReleaseUs += nowUs() - releaseStartUs;\n"
+              ),
+              (
+                  "                    renderOesToScreen(env);\n",
+                  "                    const int64_t renderStartUs = nowUs();\n"
+                  "                    renderOesToScreen(env);\n"
+                  "                    diagRenderUs += nowUs() - renderStartUs;\n"
+              )
+          ]
+          for before, after in replacements:
+              if body.count(before) != 1:
+                  raise SystemExit("Native decoder stage anchor mismatch: " + before.strip())
+              body = body.replace(before, after, 1)
+          s = s[:fn_start] + body + s[fn_end:]
+
+          # Export the five stage metrics through the existing native step result.
+          step_start = s.index("Java_com_cupcake_scrubengine_NativeScrubEngine_nativeStepFrame(")
+          step_end = s.find("\nJNIEXPORT void JNICALL\nJava_com_cupcake_scrubengine_NativeScrubEngine_nativeCloseClip", step_start)
+          if step_end < 0:
+              raise SystemExit("Could not isolate nativeStepFrame")
+          step = s[step_start:step_end]
+          stats_old = "jlong stats[9] = {-1, 0, 0, 0, 0, 0, 0, 0, (jlong)eng->frameCache.size()};"
+          stats_new = "jlong stats[14] = {-1, 0, 0, 0, 0, 0, 0, 0, (jlong)eng->frameCache.size(), 0, 0, 0, 0, 0};"
+          if step.count(stats_old) != 1:
+              raise SystemExit("Native step stats array anchor mismatch")
+          step = step.replace(stats_old, stats_new, 1)
+
+          reset_anchor = stats_new + "\n"
+          reset = (
+              "    eng->diagInputWaitUs = 0;\n"
+              "    eng->diagOutputWaitUs = 0;\n"
+              "    eng->diagReleaseUs = 0;\n"
+              "    eng->diagRenderUs = 0;\n"
+              "    eng->diagOutputTimeouts = 0;\n"
+          )
+          step = step.replace(reset_anchor, reset_anchor + reset, 1)
+
+          write_old = "env->SetLongArrayRegion(outStats, 0, 9, stats);"
+          write_new = (
+              "stats[9] = eng->diagInputWaitUs;\n"
+              "            stats[10] = eng->diagOutputWaitUs;\n"
+              "            stats[11] = eng->diagReleaseUs;\n"
+              "            stats[12] = eng->diagRenderUs;\n"
+              "            stats[13] = eng->diagOutputTimeouts;\n"
+              "            env->SetLongArrayRegion(outStats, 0, 14, stats);"
+          )
+          if step.count(write_old) < 1:
+              raise SystemExit("Native step stats output anchor mismatch")
+          step = step.replace(write_old, write_new)
+          s = s[:step_start] + step + s[step_end:]
+          cpp.write_text(s)
+
+          root = Path("app/src/main/java/com/cupcake/scrubengine")
+          models = root / "CupcakeScrubModels.kt"
+          ms = models.read_text()
+          model_anchor = "    val mainCallbackWaitMs: Float = 0f\n)"
+          if ms.count(model_anchor) != 1:
+              raise SystemExit("FrameStepResult native stage model anchor mismatch")
+          model_fields = (
+              "    val mainCallbackWaitMs: Float = 0f,\n"
+              "    val decoderInputWaitMs: Float = 0f,\n"
+              "    val decoderOutputWaitMs: Float = 0f,\n"
+              "    val decoderReleaseMs: Float = 0f,\n"
+              "    val decoderRenderMs: Float = 0f,\n"
+              "    val decoderOutputTimeouts: Int = 0\n)"
+          )
+          ms = ms.replace(model_anchor, model_fields, 1)
+          models.write_text(ms)
+
+          native = root / "NativeScrubEngine.kt"
+          ns = native.read_text()
+          if ns.count("private val stepStatsBuffer = LongArray(9)") != 1:
+              raise SystemExit("Kotlin native step buffer anchor mismatch")
+          ns = ns.replace("private val stepStatsBuffer = LongArray(9)",
+                          "private val stepStatsBuffer = LongArray(14)", 1)
+          map_anchor = "                cachedCount = stepStatsBuffer[8].toInt()\n"
+          map_replacement = (
+              "                cachedCount = stepStatsBuffer[8].toInt(),\n"
+              "                decoderInputWaitMs = stepStatsBuffer[9] / 1000f,\n"
+              "                decoderOutputWaitMs = stepStatsBuffer[10] / 1000f,\n"
+              "                decoderReleaseMs = stepStatsBuffer[11] / 1000f,\n"
+              "                decoderRenderMs = stepStatsBuffer[12] / 1000f,\n"
+              "                decoderOutputTimeouts = stepStatsBuffer[13].toInt()\n"
+          )
+          if ns.count(map_anchor) != 1:
+              raise SystemExit("Kotlin native stage mapping anchor mismatch")
+          ns = ns.replace(map_anchor, map_replacement, 1)
+          native.write_text(ns)
+
+          main = root / "MainActivity.kt"
+          a = main.read_text()
+
+          event_pattern = r"(?m)^(\s*)val callbackWaitMs: Float\n(\s*)\)"
+          def extend_event(match):
+              indent, close_indent = match.groups()
+              return (
+                  indent + "val callbackWaitMs: Float,\n"
+                  + indent + "val decoderInputWaitMs: Float,\n"
+                  + indent + "val decoderOutputWaitMs: Float,\n"
+                  + indent + "val decoderReleaseMs: Float,\n"
+                  + indent + "val decoderRenderMs: Float,\n"
+                  + indent + "val decoderOutputTimeouts: Int\n"
+                  + close_indent + ")"
+              )
+          a, event_count = re.subn(event_pattern, extend_event, a, count=1)
+          if event_count != 1:
+              raise SystemExit("PipelineEvent native stage fields anchor mismatch")
+
+          signature_old = "fun recordPipeline(queueMs: Float, nativeWallMs: Float, nativeReportedMs: Float, callbackWaitMs: Float) {"
+          signature_new = """fun recordPipeline(
+                      queueMs: Float, nativeWallMs: Float, nativeReportedMs: Float, callbackWaitMs: Float,
+                      decoderInputWaitMs: Float, decoderOutputWaitMs: Float, decoderReleaseMs: Float,
+                      decoderRenderMs: Float, decoderOutputTimeouts: Int
+                  ) {"""
+          if a.count(signature_old) != 1:
+              raise SystemExit("recordPipeline native stage signature anchor mismatch")
+          a = a.replace(signature_old, signature_new, 1)
+
+          construct_old = "pipelineEvents.add(PipelineEvent(queueMs, nativeWallMs, nativeReportedMs, callbackWaitMs))"
+          construct_new = """pipelineEvents.add(PipelineEvent(
+                              queueMs, nativeWallMs, nativeReportedMs, callbackWaitMs,
+                              decoderInputWaitMs, decoderOutputWaitMs, decoderReleaseMs,
+                              decoderRenderMs, decoderOutputTimeouts
+                          ))"""
+          if a.count(construct_old) != 1:
+              raise SystemExit("PipelineEvent native stage constructor anchor mismatch")
+          a = a.replace(construct_old, construct_new, 1)
+
+          report_anchor = 'stage("Main callback wait", pipelineSnap.map { it.callbackWaitMs })'
+          if a.count(report_anchor) != 1:
+              raise SystemExit("Pipeline report native stage anchor mismatch")
+          report = (
+              'stage("Decoder input wait", pipelineSnap.map { it.decoderInputWaitMs })\n'
+              '                          stage("Decoder output wait", pipelineSnap.map { it.decoderOutputWaitMs })\n'
+              '                          stage("Output release", pipelineSnap.map { it.decoderReleaseMs })\n'
+              '                          stage("OES render", pipelineSnap.map { it.decoderRenderMs })\n'
+              '                          sb.appendLine("  Output timeout count total: \${pipelineSnap.sumOf { it.decoderOutputTimeouts }}")\n'
+          )
+          a = a.replace(report_anchor, report + report_anchor, 1)
+
+          call_anchor = """                    nativeReportedMs = res.decodeMs,
+                    callbackWaitMs = res.mainCallbackWaitMs
+          """
+          call_replacement = """                    nativeReportedMs = res.decodeMs,
+                    callbackWaitMs = res.mainCallbackWaitMs,
+                    decoderInputWaitMs = res.decoderInputWaitMs,
+                    decoderOutputWaitMs = res.decoderOutputWaitMs,
+                    decoderReleaseMs = res.decoderReleaseMs,
+                    decoderRenderMs = res.decoderRenderMs,
+                    decoderOutputTimeouts = res.decoderOutputTimeouts
+          """
+          if a.count(call_anchor) != 1:
+              raise SystemExit("recordPipeline call native stage anchor mismatch")
+          a = a.replace(call_anchor, call_replacement, 1)
+          main.write_text(a)
+
+          print("Added observational native decoder stage timings; codec timeout values and playback behavior are unchanged.")
+          PY
+
+          echo "Validate native stage diagnostics wiring:"
+          grep -q 'decoderInputWaitMs = stepStatsBuffer\[9\]' app/src/main/java/com/cupcake/scrubengine/NativeScrubEngine.kt
+          grep -q 'decoderOutputTimeouts: Int' app/src/main/java/com/cupcake/scrubengine/CupcakeScrubModels.kt
+          grep -q 'Decoder input wait' app/src/main/java/com/cupcake/scrubengine/MainActivity.kt
+          grep -q 'diagOutputTimeouts' app/src/main/cpp/scrub_engine.cpp
+          echo "Native decoder stage diagnostics wiring validated."
+          
       - name: Build debug APK
         run: |
           gradle --no-daemon --stacktrace assembleDebug
