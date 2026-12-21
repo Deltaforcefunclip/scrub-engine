@@ -1204,7 +1204,9 @@ jobs:
                  ("AMediaExtractor_advance","diagExtractorAdvanceUs","diagAdvanceCalls","diagMaxAdvanceUs","advance")]
           for func,total,cnt,mx,label in extra:
               pos=b.find(func)
-              if pos<0: raise SystemExit(label+" call anchor missing")
+              if pos<0:
+                  print("Skipping unavailable per-call anchor: "+label)
+                  continue
               ls=b.rfind("\\n",0,pos)+1; le=b.find(";",pos)+1
               if le<=pos: raise SystemExit(label+" statement end missing")
               line=b[ls:le]; ind=line[:len(line)-len(line.lstrip())]; v=label+"StartUs"
