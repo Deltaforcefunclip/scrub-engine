@@ -769,7 +769,15 @@ jobs:
                       var firstQueueMs: Float = -1f,
                       var firstNativeWallMs: Float = -1f,
                       var firstNativeReportedMs: Float = -1f,
-                      var firstCallbackWaitMs: Float = -1f
+                      var firstCallbackWaitMs: Float = -1f,
+                      var firstInputWaitMs: Float = -1f,
+                      var firstOutputWaitMs: Float = -1f,
+                      var firstReleaseMs: Float = -1f,
+                      var firstRenderMs: Float = -1f,
+                      var firstInputBufferMs: Float = -1f,
+                      var firstSampleReadMs: Float = -1f,
+                      var firstQueueInputMs: Float = -1f,
+                      var firstExtractorAdvanceMs: Float = -1f
                   )
 
                   private val pauseEvents = ArrayList<PauseEvent>(100)
@@ -792,7 +800,7 @@ jobs:
                       }
                   }
 
-                  fun recordPlaybackFrame(nowNs: Long, queueMs: Float, nativeWallMs: Float, nativeReportedMs: Float, callbackWaitMs: Float) {
+                  fun recordPlaybackFrame(nowNs: Long, queueMs: Float, nativeWallMs: Float, nativeReportedMs: Float, callbackWaitMs: Float, inputWaitMs: Float, outputWaitMs: Float, releaseMs: Float, renderMs: Float, inputBufferMs: Float, sampleReadMs: Float, queueInputMs: Float, extractorAdvanceMs: Float) {
                       synchronized(pauseEvents) {
                           val event = activePause ?: return
                           if (event.resumeNs > 0L && event.firstFrameNs == 0L) {
@@ -801,6 +809,14 @@ jobs:
                               event.firstNativeWallMs = nativeWallMs
                               event.firstNativeReportedMs = nativeReportedMs
                               event.firstCallbackWaitMs = callbackWaitMs
+                              event.firstInputWaitMs = inputWaitMs
+                              event.firstOutputWaitMs = outputWaitMs
+                              event.firstReleaseMs = releaseMs
+                              event.firstRenderMs = renderMs
+                              event.firstInputBufferMs = inputBufferMs
+                              event.firstSampleReadMs = sampleReadMs
+                              event.firstQueueInputMs = queueInputMs
+                              event.firstExtractorAdvanceMs = extractorAdvanceMs
                               activePause = null
                           }
                       }
@@ -831,7 +847,9 @@ jobs:
                               val firstFrameMs = if (event.firstFrameNs > 0L && event.resumeNs > 0L) (event.firstFrameNs - event.resumeNs) / 1_000_000.0 else -1.0
                               sb.appendLine("  Sesi ${index + 1}: pauseDuration=${if (pauseMs >= 0) "%.1fms".format(pauseMs) else "belum resume"} firstFrameAfterResume=${if (firstFrameMs >= 0) "%.1fms".format(firstFrameMs) else "belum ada frame"}")
                                if (event.firstFrameNs > 0L) {
-                                   sb.appendLine("    First frame stages: queue=${"%.1f".format(event.firstQueueMs)}ms nativeWall=${"%.1f".format(event.firstNativeWallMs)}ms nativeReported=${"%.1f".format(event.firstNativeReportedMs)}ms callback=${"%.1f".format(event.firstCallbackWaitMs)}ms")
+                                   sb.appendLine("    First frame: queue=${"%.1f".format(event.firstQueueMs)}ms native=${"%.1f".format(event.firstNativeWallMs)}ms callback=${"%.1f".format(event.firstCallbackWaitMs)}ms")
+                                   sb.appendLine("    Decoder: inputWait=${"%.1f".format(event.firstInputWaitMs)}ms outputWait=${"%.1f".format(event.firstOutputWaitMs)}ms release=${"%.1f".format(event.firstReleaseMs)}ms render=${"%.1f".format(event.firstRenderMs)}ms")
+                                   sb.appendLine("    Feed: inputBuffer=${"%.1f".format(event.firstInputBufferMs)}ms sampleRead=${"%.1f".format(event.firstSampleReadMs)}ms queueInput=${"%.1f".format(event.firstQueueInputMs)}ms extractorAdvance=${"%.1f".format(event.firstExtractorAdvanceMs)}ms")
                                }
                           }
                           sb.appendLine("  Decoder state saat pause: tidak diekspos oleh native engine.")
@@ -882,7 +900,7 @@ jobs:
           frame_anchor = "                if (outSourceMs >= 0L) {\n"
           if method.count(frame_anchor) != 1:
               raise SystemExit("Valid playback frame anchor mismatch")
-          method = method.replace(frame_anchor, frame_anchor + "                    diagnostics.recordPlaybackFrame(System.nanoTime(), res.workerQueueMs, res.nativeWallMs, res.decodeMs, res.mainCallbackWaitMs)\n", 1)
+          method = method.replace(frame_anchor, frame_anchor + "                    diagnostics.recordPlaybackFrame(System.nanoTime(), res.workerQueueMs, res.nativeWallMs, res.decodeMs, res.mainCallbackWaitMs, res.decoderInputWaitMs, res.decoderOutputWaitMs, res.decoderReleaseMs, res.decoderRenderMs, res.decoderInputBufferMs, res.decoderSampleReadMs, res.decoderQueueInputMs, res.decoderExtractorAdvanceMs)\n", 1)
           s = s[:start] + method + s[end:]
 
           main.write_text(s)
