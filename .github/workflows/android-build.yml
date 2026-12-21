@@ -1170,7 +1170,7 @@ jobs:
         run: |
           echo "Per-call instrumentation is temporarily disabled; existing decoder stage diagnostics remain enabled."
 
-      - name: Reduce per-frame main-thread playback UI work
+      - name: Throttle preview layout and HUD during playback
         run: |
           python3 - <<'PY'
           from pathlib import Path
@@ -1179,41 +1179,30 @@ jobs:
           start = s.index("    private fun runNextPlayFrame()")
           end = s.find("\n    private fun ", start + 1)
           if end < 0:
-              raise SystemExit("Could not isolate runNextPlayFrame for UI optimization")
+              raise SystemExit("Could not isolate playback method")
           method = s[start:end]
-
-          end_anchor = "                val endClip = res.isEos || (outSourceMs >= activePl.clip.sourceOutMs - 2L)\n"
-          if method.count(end_anchor) != 1:
-              raise SystemExit("Playback UI update state anchor mismatch")
-          method = method.replace(end_anchor, end_anchor + "                var playbackUiUpdated = false\n", 1)
-
-          old_ui = """                        updateOverlayPreview(mapped)
-                        lastPlaybackUiUpdateWallMs = uiNow
-                    }
-                }
-
-                fitPreviewAspect(activePl.clip.width, activePl.clip.height, activePl.clip.rotationDeg)
-                liveHud.text = "PLAY ${"%.1f".format(res.decodeMs)}ms • ${if (res.cacheHit) "cache" else "live"}(${res.cachedCount}f)"
-"""
-          new_ui = """                        updateOverlayPreview(mapped)
-                        fitPreviewAspect(activePl.clip.width, activePl.clip.height, activePl.clip.rotationDeg)
-                        liveHud.text = "PLAY ${"%.1f".format(res.decodeMs)}ms • ${if (res.cacheHit) "cache" else "live"}(${res.cachedCount}f)"
-                        playbackUiUpdated = true
-                        lastPlaybackUiUpdateWallMs = uiNow
-                    }
-                }
-"""
-          if method.count(old_ui) != 1:
-              raise SystemExit("Playback UI expensive-work block mismatch")
-          method = method.replace(old_ui, new_ui, 1)
-
-          if method.count("                updateDiagDot()\n") != 1:
-              raise SystemExit("Playback diagnostic-dot update anchor mismatch")
-          method = method.replace("                updateDiagDot()\n", "                if (playbackUiUpdated) updateDiagDot()\n", 1)
-
-          s = s[:start] + method + s[end:]
-          p.write_text(s)
-          print("Throttled preview layout, live HUD formatting, and diagnostic-dot invalidation to the existing 30Hz playback UI cadence.")
+          old = "\n".join([
+              "                        updateOverlayPreview(mapped)",
+              "                        lastPlaybackUiUpdateWallMs = uiNow",
+              "                    }",
+              "                }",
+              "",
+              "                fitPreviewAspect(activePl.clip.width, activePl.clip.height, activePl.clip.rotationDeg)",
+              '                liveHud.text = "PLAY \\"%.1f\\".format(res.decodeMs)ms • \${if (res.cacheHit) "cache" else "live"}(\${res.cachedCount}f)"'
+          ])
+          new = "\n".join([
+              "                        updateOverlayPreview(mapped)",
+              "                        fitPreviewAspect(activePl.clip.width, activePl.clip.height, activePl.clip.rotationDeg)",
+              '                        liveHud.text = "PLAY \\"%.1f\\".format(res.decodeMs)ms • \${if (res.cacheHit) "cache" else "live"}(\${res.cachedCount}f)"',
+              "                        lastPlaybackUiUpdateWallMs = uiNow",
+              "                    }",
+              "                }"
+          ])
+          if method.count(old) != 1:
+              raise SystemExit("Playback layout/HUD throttle anchor mismatch")
+          method = method.replace(old, new, 1)
+          p.write_text(s[:start] + method + s[end:])
+          print("Moved preview layout and live HUD updates into the existing 30Hz playback UI gate.")
           PY
 
       - name: Build debug APK
