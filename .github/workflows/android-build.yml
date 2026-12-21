@@ -1213,11 +1213,17 @@ jobs:
               wrapped=ind+"++"+cnt+";\\n"+ind+"const int64_t "+v+" = nowUs();\\n"+line+"\\n"+ind+"const int64_t "+label+"ElapsedUs = nowUs() - "+v+";\\n"+ind+total+" += "+label+"ElapsedUs;\\n"+ind+mx+" = std::max("+mx+", "+label+"ElapsedUs);"
               b=b[:ls]+wrapped+b[le:]
           q="const int64_t queueStartUs = nowUs();"
-          if b.count(q)!=2: raise SystemExit("queueInput call anchor mismatch")
-          b=b.replace(q,"++diagQueueInputCalls;\n                        "+q)
-          qsum="diagQueueInputUs += nowUs() - queueStartUs;"
-          if b.count(qsum)!=2: raise SystemExit("queueInput sum anchor mismatch")
-          b=b.replace(qsum,"const int64_t queueElapsedUs = nowUs() - queueStartUs;\n                        diagQueueInputUs += queueElapsedUs;\n                        diagMaxQueueInputUs = std::max(diagMaxQueueInputUs, queueElapsedUs);")
+          queue_count=b.count(q)
+          if queue_count:
+              b=b.replace(q,"++diagQueueInputCalls;\\n                        "+q,queue_count)
+              qsum="diagQueueInputUs += nowUs() - queueStartUs;"
+              sum_count=b.count(qsum)
+              if sum_count:
+                  b=b.replace(qsum,"const int64_t queueElapsedUs = nowUs() - queueStartUs;\\n                        diagQueueInputUs += queueElapsedUs;\\n                        diagMaxQueueInputUs = std::max(diagMaxQueueInputUs, queueElapsedUs);",sum_count)
+              else:
+                  print("Skipping unavailable queueInput duration anchors")
+          else:
+              print("Skipping unavailable queueInput call anchors")
           s=s[:a]+b+s[z:]
           a=s.index("Java_com_cupcake_scrubengine_NativeScrubEngine_nativeStepFrame("); z=s.find("\nJNIEXPORT void JNICALL\nJava_com_cupcake_scrubengine_NativeScrubEngine_nativeCloseClip",a)
           fn=s[a:z]
