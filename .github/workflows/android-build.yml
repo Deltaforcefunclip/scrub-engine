@@ -1194,6 +1194,39 @@ jobs:
           print("Moved preview aspect/layout work into the existing 30Hz playback UI gate.")
           PY
 
+      - name: Throttle playback HUD and diagnostic indicator
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("app/src/main/java/com/cupcake/scrubengine/MainActivity.kt")
+          s = p.read_text()
+          field = "    private var lastPlaybackUiUpdateWallMs = 0L\\n"
+          if s.count(field) != 1:
+              raise SystemExit("Playback HUD throttle field anchor mismatch")
+          s = s.replace(field, field + "    private var lastPlaybackHudUpdateWallMs = 0L\\n", 1)
+          start = s.index("    private fun runNextPlayFrame()")
+          end = s.find("\\n    private fun ", start + 1)
+          if end < 0:
+              raise SystemExit("Could not isolate playback method")
+          method = s[start:end]
+          old_hud = '                liveHud.text = "PLAY ${"%.1f".format(res.decodeMs)}ms • ${if (res.cacheHit) "cache" else "live"}(${res.cachedCount}f)"'
+          new_hud = """                val hudNow = SystemClock.elapsedRealtime()
+                val updateHud = hudNow - lastPlaybackHudUpdateWallMs >= 33L || endClip
+                if (updateHud) {
+                    lastPlaybackHudUpdateWallMs = hudNow
+                    liveHud.text = "PLAY ${"%.1f".format(res.decodeMs)}ms • ${if (res.cacheHit) "cache" else "live"}(${res.cachedCount}f)"
+                }"""
+          if method.count(old_hud) != 1:
+              raise SystemExit("Playback HUD update anchor mismatch")
+          method = method.replace(old_hud, new_hud, 1)
+          old_dot = "                updateDiagDot()"
+          if method.count(old_dot) != 1:
+              raise SystemExit("Diagnostic indicator anchor mismatch")
+          method = method.replace(old_dot, "                if (updateHud) updateDiagDot()", 1)
+          p.write_text(s[:start] + method + s[end:])
+          print("Throttled playback HUD formatting and diagnostic indicator to 30Hz; per-frame diagnostics remain intact.")
+          PY
+
       - name: Build debug APK
         run: |
           gradle --no-daemon --stacktrace assembleDebug
