@@ -415,7 +415,26 @@ jobs:
               AMediaCodecBufferInfo info;
               int loops = 0;
               while (loops++ < maxPolls) {
-                  // Always release an available output before queuing more input.
+                  // Feed one compressed sample first, then immediately drain output.
+                  // Output-first polling added repeated 1ms waits and raised PLAY_FRAME
+                  // latency on the target device.
+                  if (!inputEos) {
+                      ssize_t inIdx = AMediaCodec_dequeueInputBuffer(codec, inputWaitUs);
+                      if (inIdx >= 0) {
+                          size_t bufSize = 0;
+                          uint8_t* buf = AMediaCodec_getInputBuffer(codec, inIdx, &bufSize);
+                          ssize_t sampleSize = AMediaExtractor_readSampleData(extractor, buf, bufSize);
+                          if (sampleSize < 0) {
+                              AMediaCodec_queueInputBuffer(codec, inIdx, 0, 0, 0, AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM);
+                              inputEos = true;
+                          } else {
+                              int64_t pts = AMediaExtractor_getSampleTime(extractor);
+                              AMediaCodec_queueInputBuffer(codec, inIdx, 0, sampleSize, pts, 0);
+                              AMediaExtractor_advance(extractor);
+                          }
+                      }
+                  }
+
                   ssize_t outIdx = AMediaCodec_dequeueOutputBuffer(codec, &info, 1000);
                   if (outIdx >= 0) {
                       if (info.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM) {
@@ -442,30 +461,12 @@ jobs:
                           return true;
                       }
                       if (outputEos) return false;
-                      continue;
-                  }
-
-                  if (!inputEos) {
-                      ssize_t inIdx = AMediaCodec_dequeueInputBuffer(codec, inputWaitUs);
-                      if (inIdx >= 0) {
-                          size_t bufSize = 0;
-                          uint8_t* buf = AMediaCodec_getInputBuffer(codec, inIdx, &bufSize);
-                          ssize_t sampleSize = AMediaExtractor_readSampleData(extractor, buf, bufSize);
-                          if (sampleSize < 0) {
-                              AMediaCodec_queueInputBuffer(codec, inIdx, 0, 0, 0, AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM);
-                              inputEos = true;
-                          } else {
-                              int64_t pts = AMediaExtractor_getSampleTime(extractor);
-                              AMediaCodec_queueInputBuffer(codec, inIdx, 0, sampleSize, pts, 0);
-                              AMediaExtractor_advance(extractor);
-                          }
-                      }
                   }
               }
               return false;
           }
 
-          void destroy"""
+          void destroy""" 
           s, count = re.subn(pattern, lambda m: replacement, s, count=1)
           if count != 1:
               raise SystemExit("Output-first decoder function replacement mismatch")
