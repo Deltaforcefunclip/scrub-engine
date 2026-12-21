@@ -103,8 +103,8 @@ Rencana koreksi: ukur waktu decode, render, dan presentasi secara terpisah; guna
 4. Decoder output timeouts increased to 149. This is a count of poll results, not 149 lost frames; it should be correlated with individual-call timing before changing codec wait policy.
 5. Resume first-frame stalls remain a separate issue (roughly 0.6–0.7 seconds).
 
-### Build #105 change
+### Build #108 change
 - Keep per-frame playhead state and diagnostic sample recording intact.
-- Move preview aspect/layout work, live HUD formatting, and diagnostic-dot invalidation into the existing 30 Hz UI update gate. This reduces avoidable main-thread work without changing native decode, frame selection, reverse cache, or SurfaceTexture orientation.
+- Move preview aspect/layout work into the existing 30 Hz UI update gate. Timeline, timecode, and overlay updates already use that gate; live HUD and diagnostic-dot updates remain per-frame for now. This reduces repeated preview layout work without changing native decode, frame selection, reverse cache, or SurfaceTexture orientation.
 - This is intentionally a small, reversible optimization. Validate callback wait, p95, late ratio, clip switching, and preview aspect on the next device run before attempting a decoder-pump redesign.
 
