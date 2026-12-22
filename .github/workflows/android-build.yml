@@ -2774,6 +2774,43 @@ jobs:
           grep -q 'inputWaitUs == 0 ? 0 : 1000' app/src/main/cpp/scrub_engine.cpp
           echo "Non-blocking playback output dequeue validated."
 
+      - name: Restart MediaCodec execution after playback flush
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path("app/src/main/cpp/scrub_engine.cpp")
+          s = p.read_text()
+          resume_flag = "eng->resumeCatchupPending = (direction == 3);"
+          if s.count(resume_flag) != 1:
+              raise SystemExit("Playback resume state anchor mismatch")
+          pos = s.index(resume_flag)
+          flush = "AMediaCodec_flush(eng->codec);"
+          flush_pos = s.rfind(flush, 0, pos)
+          if flush_pos < 0 or pos - flush_pos > 1200:
+              raise SystemExit("Playback resume codec flush anchor mismatch")
+          after = flush_pos + len(flush)
+          tail = s[after:pos]
+          if "AMediaCodec_start(eng->codec)" in tail:
+              raise SystemExit("Playback codec restart already present")
+          restart = """
+                  // NDK MediaCodec enters the Flushed state after flush().
+                  // start() is required to return it to Executing; without it,
+                  // short pauses may recover but longer pauses can stall forever.
+                  media_status_t resumeStartStatus = AMediaCodec_start(eng->codec);
+                  if (resumeStartStatus != AMEDIA_OK) {
+                      LOGE("PLAYBACK_RESUME codec start after flush failed: %d", (int)resumeStartStatus);
+                      return JNI_FALSE;
+                  }
+          """
+          s = s[:after] + restart + s[after:]
+          p.write_text(s)
+          print("Playback resume now explicitly restarts MediaCodec after flush before decoder polling.")
+          PY
+          grep -q 'PLAYBACK_RESUME codec start after flush failed' app/src/main/cpp/scrub_engine.cpp
+          grep -q 'AMediaCodec_start(eng->codec)' app/src/main/cpp/scrub_engine.cpp
+          echo "Playback codec Flushed -> Executing transition validated."
+
       - name: Build debug APK
         run: |
           gradle --no-daemon --stacktrace assembleDebug
