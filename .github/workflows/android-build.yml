@@ -2942,7 +2942,7 @@ jobs:
           p = Path("app/src/main/cpp/scrub_engine.cpp")
           s = p.read_text()
           fn = s.index("Java_com_cupcake_scrubengine_NativeScrubEngine_nativeStepFrame(")
-          end = s.find("\\nJNIEXPORT ", fn + 1)
+          end = s.find("\nJNIEXPORT ", fn + 1)
           if end < 0:
               raise SystemExit("nativeStepFrame end not found")
           part = s[fn:end]
@@ -2950,12 +2950,12 @@ jobs:
           pending = "if (eng->decoderFlushPending.exchange(false, std::memory_order_acq_rel)) {"
           if part.count(pending) != 1:
               raise SystemExit("Consumed pause-recovery block mismatch")
-          part = part.replace(pending, pending + "\\n        ++eng->diagResumeAttempts;", 1)
+          part = part.replace(pending, pending + "\n        ++eng->diagResumeAttempts;", 1)
 
           target = "const int64_t resumeTarget = std::max<int64_t>(0, eng->lastPtsUs + eng->frameDeltaUs);"
           if part.count(target) != 1:
               raise SystemExit("Final resume target anchor mismatch")
-          part = part.replace(target, target + "\\n        eng->diagResumeTargetUs = resumeTarget;\\n        eng->diagResumeFirstOutputPtsUs = -1;", 1)
+          part = part.replace(target, target + "\n        eng->diagResumeTargetUs = resumeTarget;\n        eng->diagResumeFirstOutputPtsUs = -1;", 1)
 
           flush = "AMediaCodec_flush(eng->codec);"
           if part.count(flush) != 1:
