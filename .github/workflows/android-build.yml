@@ -3180,18 +3180,21 @@ jobs:
           root = Path("app/src/main/java/com/cupcake/scrubengine")
           models = root / "CupcakeScrubModels.kt"
           m = models.read_text()
-          model_anchor = "              val decoderResumeFirstOutputPtsUs: Long = -1L"
+          import re
+          model_match = re.search(r"(?m)^(\\s*val\\s+decoderResumeFirstOutputPtsUs\\s*:\\s*Long\\s*=\\s*-1L)\\s*$", m)
+          if not model_match:
+              raise SystemExit("Resume timing model field not found")
+          model_anchor = model_match.group(1)
+          model_indent = re.match(r"\\s*", model_anchor).group(0)
           model_extra = (
               model_anchor + "," + nl +
-              "              val decoderResumeCoalesced: Int = 0," + nl +
-              "              val decoderResumeArmAgeUs: Long = -1L," + nl +
-              "              val decoderResumeSeekUs: Long = -1L," + nl +
-              "              val decoderResumeSeekStatus: Int = -999," + nl +
-              "              val decoderResumeFlushUs: Long = -1L," + nl +
-              "              val decoderResumeFlushStatus: Int = -999"
+              model_indent + "val decoderResumeCoalesced: Int = 0," + nl +
+              model_indent + "val decoderResumeArmAgeUs: Long = -1L," + nl +
+              model_indent + "val decoderResumeSeekUs: Long = -1L," + nl +
+              model_indent + "val decoderResumeSeekStatus: Int = -999," + nl +
+              model_indent + "val decoderResumeFlushUs: Long = -1L," + nl +
+              model_indent + "val decoderResumeFlushStatus: Int = -999"
           )
-          if m.count(model_anchor) != 1:
-              raise SystemExit("Resume timing model anchor mismatch")
           m = m.replace(model_anchor, model_extra, 1)
           models.write_text(m)
 
