@@ -3149,10 +3149,11 @@ jobs:
           part = part[:begin] + block + part[close + 1:]
           s = s[:fn] + part + s[end:]
 
-          export_old = "stats[25] = eng->diagResumeRequests;"
-          if s.count(export_old) != 1:
-              raise SystemExit("Resume request stats export anchor mismatch")
-          s = s.replace(export_old, "stats[25] = eng->diagResumeRequests.load(std::memory_order_relaxed);", 1)
+          export_pattern = r"stats\[25\]\s*=\s*eng->diagResumeRequests(?:\.load\(std::memory_order_relaxed\))?;"
+          s, export_count = re.subn(export_pattern,
+              "stats[25] = eng->diagResumeRequests.load(std::memory_order_relaxed);", s, count=1)
+          if export_count != 1:
+              raise SystemExit("Resume request stats export statement not found")
           export_anchor = "stats[30] = eng->diagResumeFirstOutputPtsUs;"
           export_extra = (
               export_anchor + nl +
