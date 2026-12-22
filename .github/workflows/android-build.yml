@@ -3200,48 +3200,48 @@ jobs:
           cpp = Path("app/src/main/cpp/scrub_engine.cpp")
           c = cpp.read_text()
 
-          field = "    int64_t diagResumeFirstOutputPtsUs = -1;\\n"
+          field = "    int64_t diagResumeFirstOutputPtsUs = -1;\n"
           if c.count(field) != 1:
               raise SystemExit("Resume timing field anchor mismatch")
           c = c.replace(field, field +
-              "    int64_t diagResumeSeekCostUs = -1;\\n" +
-              "    int64_t diagResumeFlushCostUs = -1;\\n" +
-              "    int64_t diagResumeRecoveryCostUs = -1;\\n", 1)
+              "    int64_t diagResumeSeekCostUs = -1;\n" +
+              "    int64_t diagResumeFlushCostUs = -1;\n" +
+              "    int64_t diagResumeRecoveryCostUs = -1;\n", 1)
 
           target = "        const int64_t resumeTarget = std::max<int64_t>(0, eng->lastPtsUs + eng->frameDeltaUs);"
           if c.count(target) != 1:
               raise SystemExit("Resume recovery start anchor mismatch")
-          c = c.replace(target, target + "\\n        const int64_t resumeRecoveryStartUs = nowUs();", 1)
+          c = c.replace(target, target + "\n        const int64_t resumeRecoveryStartUs = nowUs();", 1)
 
           seek = "        AMediaExtractor_seekTo(eng->extractor, resumeTarget, AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC);"
           if c.count(seek) != 1:
               raise SystemExit("Resume extractor seek anchor mismatch")
           c = c.replace(seek,
-              "        const int64_t resumeSeekStartUs = nowUs();\\n" + seek +
-              "\\n        eng->diagResumeSeekCostUs = nowUs() - resumeSeekStartUs;", 1)
+              "        const int64_t resumeSeekStartUs = nowUs();\n" + seek +
+              "\n        eng->diagResumeSeekCostUs = nowUs() - resumeSeekStartUs;", 1)
 
           flush = "        media_status_t resumeFlushStatus = AMediaCodec_flush(eng->codec);"
           if c.count(flush) != 1:
               raise SystemExit("Resume codec flush anchor mismatch")
           c = c.replace(flush,
-              "        const int64_t resumeFlushStartUs = nowUs();\\n" + flush +
-              "\\n        eng->diagResumeFlushCostUs = nowUs() - resumeFlushStartUs;", 1)
+              "        const int64_t resumeFlushStartUs = nowUs();\n" + flush +
+              "\n        eng->diagResumeFlushCostUs = nowUs() - resumeFlushStartUs;", 1)
 
           completion = "        eng->resumeCatchupTargetUs = resumeTarget;"
           if c.count(completion) != 1:
               raise SystemExit("Resume recovery completion anchor mismatch")
           c = c.replace(completion, completion +
-              "\\n        eng->diagResumeRecoveryCostUs = nowUs() - resumeRecoveryStartUs;", 1)
+              "\n        eng->diagResumeRecoveryCostUs = nowUs() - resumeRecoveryStartUs;", 1)
 
           fn = c.index("Java_com_cupcake_scrubengine_NativeScrubEngine_nativeStepFrame(")
-          end = c.find("\\nJNIEXPORT ", fn + 1)
+          end = c.find("\nJNIEXPORT ", fn + 1)
           if end < 0:
               raise SystemExit("nativeStepFrame boundary missing")
           part = c[fn:end]
           if part.count("jlong stats[31] =") != 1:
               raise SystemExit("Native resume stats array size mismatch")
           part = part.replace("jlong stats[31] =", "jlong stats[34] =", 1)
-          old = "stats[30] = eng->diagResumeFirstOutputPtsUs;\\n              env->SetLongArrayRegion(outStats, 0, 31, stats);"
+          old = "stats[30] = eng->diagResumeFirstOutputPtsUs;\n              env->SetLongArrayRegion(outStats, 0, 31, stats);"
           new = """stats[30] = eng->diagResumeFirstOutputPtsUs;
               stats[31] = eng->diagResumeSeekCostUs;
               stats[32] = eng->diagResumeFlushCostUs;
@@ -3316,7 +3316,7 @@ jobs:
           idx = a.find(report)
           if idx < 0:
               raise SystemExit("Resume report timing anchor mismatch")
-          line_end = a.find("\\n", idx)
+          line_end = a.find("\n", idx)
           if line_end < 0:
               raise SystemExit("Resume report line boundary missing")
           a = a[:line_end] + '''
@@ -3326,7 +3326,7 @@ jobs:
           PY
 
           grep -q 'diagResumeSeekCostUs' app/src/main/cpp/scrub_engine.cpp
-          grep -q 'decoderResumeRecoveryCostUs = stepStatsBuffer\\[33\\]' app/src/main/java/com/cupcake/scrubengine/NativeScrubEngine.kt
+          grep -q 'decoderResumeRecoveryCostUs = stepStatsBuffer\[33\]' app/src/main/java/com/cupcake/scrubengine/NativeScrubEngine.kt
           grep -q 'Resume cost:' app/src/main/java/com/cupcake/scrubengine/MainActivity.kt
           echo "Resume timing report fields validated."
 
