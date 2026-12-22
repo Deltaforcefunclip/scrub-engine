@@ -3065,11 +3065,11 @@ jobs:
           else:
               import re
               pattern = re.compile(
-                  r"(?m)^(?P<indent>[ \\t]*)if \\(window && initEglIfNeeded\\(window\\)\\) \\{"
-                  r"\\s*ensureDecoderSurface\\(env\\);\\s*\\}\\s*"
-                  r"(?:AMediaFormat_setInt32\\(fmt, \"(?:operating-rate|priority)\", \\d+\\);\\s*)*"
-                  r"AMediaCodec_configure\\(codec, fmt, decoderWindow, nullptr, 0\\);\\s*"
-                  r"AMediaCodec_start\\(codec\\);\\s*AMediaFormat_delete\\(fmt);"
+                  r"(?m)^(?P<indent>[ \t]*)if \(window && initEglIfNeeded\(window\)\) \{"
+                  r"\s*ensureDecoderSurface\(env\);\s*\}\s*"
+                  r"(?:AMediaFormat_setInt32\(fmt, \"(?:operating-rate|priority)\", \d+\);\s*)*"
+                  r"AMediaCodec_configure\(codec, fmt, decoderWindow, nullptr, 0\);\s*"
+                  r"AMediaCodec_start\(codec\);\s*AMediaFormat_delete\(fmt);"
               )
               matches = list(pattern.finditer(s))
               if len(matches) != 1:
@@ -3097,7 +3097,7 @@ jobs:
               }
               LOGI("CLIP_OPEN decoder ready mime=%s size=%dx%d fps=%.2f", mime, width, height, fps);
               AMediaFormat_delete(fmt);"""
-              new = "\\n".join(indent + line if line else line for line in new.splitlines())
+              new = "\n".join(indent + line if line else line for line in new.splitlines())
               s = pattern.sub(lambda m: new, s, count=1)
               p.write_text(s)
           s = p.read_text()
