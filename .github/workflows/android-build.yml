@@ -3087,10 +3087,20 @@ jobs:
           s = s.replace(old, new, 1)
           p.write_text(s)
           PY
-          grep -q 'CLIP_OPEN decoder surface unavailable' app/src/main/cpp/scrub_engine.cpp
-          grep -q 'CLIP_OPEN codec configure failed' app/src/main/cpp/scrub_engine.cpp
-          grep -q 'CLIP_OPEN decoder ready' app/src/main/cpp/scrub_engine.cpp
-          echo "Decoder surface and codec startup checks validated."
+          python3 - <<'PY'
+          from pathlib import Path
+          s = Path("app/src/main/cpp/scrub_engine.cpp").read_text()
+          required = (
+              "CLIP_OPEN decoder surface unavailable",
+              "CLIP_OPEN codec configure failed",
+              "CLIP_OPEN codec start failed",
+              "CLIP_OPEN decoder ready",
+          )
+          missing = [item for item in required if item not in s]
+          if missing:
+              raise SystemExit("Decoder startup patch validation failed: " + ", ".join(missing))
+          print("Decoder surface and codec startup checks validated.")
+          PY
  
       - name: Build debug APK
         run: |
