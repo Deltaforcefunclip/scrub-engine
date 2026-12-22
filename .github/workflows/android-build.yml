@@ -2963,7 +2963,7 @@ jobs:
           p = Path("app/src/main/cpp/scrub_engine.cpp")
           s = p.read_text()
           fn = s.index("Java_com_cupcake_scrubengine_NativeScrubEngine_nativeStepFrame(")
-          end = s.find("\\nJNIEXPORT ", fn + 1)
+          end = s.find("\nJNIEXPORT ", fn + 1)
           if end < 0:
               raise SystemExit("nativeStepFrame end not found")
           part = s[fn:end]
@@ -2973,7 +2973,7 @@ jobs:
               raise SystemExit("Actual playback flush-consumption anchor mismatch")
           part = part.replace(
               pending,
-              pending + "\\n        ++eng->diagResumeAttempts;",
+              pending + "\n        ++eng->diagResumeAttempts;",
               1
           )
 
@@ -2982,7 +2982,7 @@ jobs:
               raise SystemExit("Actual playback resume-target anchor mismatch")
           part = part.replace(
               target,
-              target + "\\n        eng->diagResumeTargetUs = resumeTarget;\\n        eng->diagResumeFirstOutputPtsUs = -1;",
+              target + "\n        eng->diagResumeTargetUs = resumeTarget;\n        eng->diagResumeFirstOutputPtsUs = -1;",
               1
           )
 
