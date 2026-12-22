@@ -3217,8 +3217,8 @@ jobs:
           flush_cost = "        const int64_t resumeFlushCostUs = nowUs() - resumeFlushStartUs;"
           if c.count(seek_cost) != 1 or c.count(flush_cost) != 1:
               raise SystemExit("Existing resume seek/flush timing anchors mismatch")
-          c = c.replace(seek_cost, seek_cost + "\\n        eng->diagResumeSeekCostUs = resumeSeekCostUs;", 1)
-          c = c.replace(flush_cost, flush_cost + "\\n        eng->diagResumeFlushCostUs = resumeFlushCostUs;", 1)
+          c = c.replace(seek_cost, seek_cost + "\n        eng->diagResumeSeekCostUs = resumeSeekCostUs;", 1)
+          c = c.replace(flush_cost, flush_cost + "\n        eng->diagResumeFlushCostUs = resumeFlushCostUs;", 1)
 
           completion = "        eng->resumeCatchupTargetUs = resumeTarget;"
           if c.count(completion) != 1:
