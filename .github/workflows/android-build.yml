@@ -3047,6 +3047,245 @@ jobs:
           grep -q '++eng->diagResumeFailures' app/src/main/cpp/scrub_engine.cpp
           echo "Playback resume recovery instrumentation validated."
 
+
+      - name: Measure pause request coalescing and seek/flush latency
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          nl = chr(10)
+          cpp = Path("app/src/main/cpp/scrub_engine.cpp")
+          s = cpp.read_text()
+
+          old_fields = (
+              "    int32_t diagResumeRequests = 0;" + nl +
+              "    int32_t diagResumeAttempts = 0;" + nl
+          )
+          new_fields = (
+              "    std::atomic<int32_t> diagResumeRequests{0};" + nl +
+              "    std::atomic<int32_t> diagResumeCoalesced{0};" + nl +
+              "    std::atomic<int64_t> diagResumeRequestWallUs{0};" + nl +
+              "    int64_t diagResumeArmAgeUs = -1;" + nl +
+              "    int64_t diagResumeSeekUs = -1;" + nl +
+              "    int32_t diagResumeSeekStatus = -999;" + nl +
+              "    int64_t diagResumeFlushUs = -1;" + nl +
+              "    int32_t diagResumeFlushStatus = -999;" + nl +
+              "    int32_t diagResumeAttempts = 0;" + nl
+          )
+          if s.count(old_fields) != 1:
+              raise SystemExit("Resume diagnostic fields anchor mismatch")
+          s = s.replace(old_fields, new_fields, 1)
+
+          request_old = (
+              "                  eng->diagResumeRequests++;" + nl +
+              "                  eng->decoderFlushPending.store(true, std::memory_order_release);"
+          )
+          request_new = (
+              "                  eng->diagResumeRequests.fetch_add(1, std::memory_order_relaxed);" + nl +
+              "                  if (eng->decoderFlushPending.exchange(true, std::memory_order_acq_rel)) {" + nl +
+              "                      eng->diagResumeCoalesced.fetch_add(1, std::memory_order_relaxed);" + nl +
+              "                  }" + nl +
+              "                  eng->diagResumeRequestWallUs.store(nowUs(), std::memory_order_release);"
+          )
+          if s.count(request_old) != 1:
+              raise SystemExit("Resume request/coalescing anchor mismatch")
+          s = s.replace(request_old, request_new, 1)
+
+          fn = s.index("Java_com_cupcake_scrubengine_NativeScrubEngine_nativeStepFrame(")
+          end = s.find(nl + "JNIEXPORT ", fn + 1)
+          if end < 0:
+              raise SystemExit("nativeStepFrame end not found for latency instrumentation")
+          part = s[fn:end]
+          pending = "if (eng->decoderFlushPending.exchange(false, std::memory_order_acq_rel)) {"
+          if part.count(pending) != 1:
+              raise SystemExit("Resume pending block anchor mismatch for latency instrumentation")
+          begin = part.index(pending)
+          brace = part.index("{", begin)
+          depth = 0
+          close = -1
+          for i in range(brace, len(part)):
+              if part[i] == "{":
+                  depth += 1
+              elif part[i] == "}":
+                  depth -= 1
+                  if depth == 0:
+                      close = i
+                      break
+          if close < 0:
+              raise SystemExit("Resume pending block braces are unbalanced")
+          block = part[begin:close + 1]
+
+          target = "const int64_t resumeTarget = std::max<int64_t>(0, eng->lastPtsUs + eng->frameDeltaUs);"
+          if block.count(target) != 1:
+              raise SystemExit("Resume target anchor mismatch for arm-age timing")
+          arm = (
+              target + nl +
+              "        const int64_t resumeRequestWallUs = eng->diagResumeRequestWallUs.load(std::memory_order_acquire);" + nl +
+              "        eng->diagResumeArmAgeUs = resumeRequestWallUs > 0 ? std::max<int64_t>(0, nowUs() - resumeRequestWallUs) : -1;"
+          )
+          block = block.replace(target, arm, 1)
+
+          seek_old = "AMediaExtractor_seekTo(eng->extractor, resumeTarget, AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC);"
+          seek_new = (
+              "const int64_t resumeSeekStartUs = nowUs();" + nl +
+              "        media_status_t resumeSeekStatus = AMediaExtractor_seekTo(eng->extractor, resumeTarget, AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC);" + nl +
+              "        eng->diagResumeSeekUs = nowUs() - resumeSeekStartUs;" + nl +
+              "        eng->diagResumeSeekStatus = (int32_t)resumeSeekStatus;" + nl +
+              "        if (resumeSeekStatus != AMEDIA_OK) LOGE(\"PLAYBACK_RESUME extractor seek status=%d\", (int)resumeSeekStatus);"
+          )
+          if block.count(seek_old) != 1:
+              raise SystemExit("Resume extractor seek anchor mismatch")
+          block = block.replace(seek_old, seek_new, 1)
+
+          flush_old = "media_status_t resumeFlushStatus = AMediaCodec_flush(eng->codec);"
+          flush_new = (
+              "const int64_t resumeFlushStartUs = nowUs();" + nl +
+              "                  media_status_t resumeFlushStatus = AMediaCodec_flush(eng->codec);" + nl +
+              "                  eng->diagResumeFlushUs = nowUs() - resumeFlushStartUs;" + nl +
+              "                  eng->diagResumeFlushStatus = (int32_t)resumeFlushStatus;"
+          )
+          if block.count(flush_old) != 1:
+              raise SystemExit("Resume codec flush timing anchor mismatch")
+          block = block.replace(flush_old, flush_new, 1)
+
+          part = part[:begin] + block + part[close + 1:]
+          s = s[:fn] + part + s[end:]
+
+          export_old = "stats[25] = eng->diagResumeRequests;"
+          if s.count(export_old) != 1:
+              raise SystemExit("Resume request stats export anchor mismatch")
+          s = s.replace(export_old, "stats[25] = eng->diagResumeRequests.load(std::memory_order_relaxed);", 1)
+          export_anchor = "stats[30] = eng->diagResumeFirstOutputPtsUs;"
+          export_extra = (
+              export_anchor + nl +
+              "        stats[31] = eng->diagResumeCoalesced.load(std::memory_order_relaxed);" + nl +
+              "        stats[32] = eng->diagResumeArmAgeUs;" + nl +
+              "        stats[33] = eng->diagResumeSeekUs;" + nl +
+              "        stats[34] = eng->diagResumeSeekStatus;" + nl +
+              "        stats[35] = eng->diagResumeFlushUs;" + nl +
+              "        stats[36] = eng->diagResumeFlushStatus;"
+          )
+          if s.count(export_anchor) != 1:
+              raise SystemExit("Resume timing stats export anchor mismatch")
+          s = s.replace(export_anchor, export_extra, 1)
+          s = s.replace("jlong stats[31] =", "jlong stats[37] =", 1)
+          s = s.replace("env->SetLongArrayRegion(outStats, 0, 31, stats);",
+                        "env->SetLongArrayRegion(outStats, 0, 37, stats);", 1)
+          cpp.write_text(s)
+
+          root = Path("app/src/main/java/com/cupcake/scrubengine")
+          models = root / "CupcakeScrubModels.kt"
+          m = models.read_text()
+          model_anchor = "              val decoderResumeFirstOutputPtsUs: Long = -1L"
+          model_extra = (
+              model_anchor + "," + nl +
+              "              val decoderResumeCoalesced: Int = 0," + nl +
+              "              val decoderResumeArmAgeUs: Long = -1L," + nl +
+              "              val decoderResumeSeekUs: Long = -1L," + nl +
+              "              val decoderResumeSeekStatus: Int = -999," + nl +
+              "              val decoderResumeFlushUs: Long = -1L," + nl +
+              "              val decoderResumeFlushStatus: Int = -999"
+          )
+          if m.count(model_anchor) != 1:
+              raise SystemExit("Resume timing model anchor mismatch")
+          m = m.replace(model_anchor, model_extra, 1)
+          models.write_text(m)
+
+          native = root / "NativeScrubEngine.kt"
+          n = native.read_text()
+          if n.count("private val stepStatsBuffer = LongArray(31)") != 1:
+              raise SystemExit("Resume timing Kotlin buffer anchor mismatch")
+          n = n.replace("private val stepStatsBuffer = LongArray(31)",
+                        "private val stepStatsBuffer = LongArray(37)", 1)
+          map_anchor = "decoderResumeFirstOutputPtsUs = stepStatsBuffer[30]"
+          map_extra = (
+              map_anchor + "," + nl +
+              "                           decoderResumeCoalesced = stepStatsBuffer[31].toInt()," + nl +
+              "                           decoderResumeArmAgeUs = stepStatsBuffer[32]," + nl +
+              "                           decoderResumeSeekUs = stepStatsBuffer[33]," + nl +
+              "                           decoderResumeSeekStatus = stepStatsBuffer[34].toInt()," + nl +
+              "                           decoderResumeFlushUs = stepStatsBuffer[35]," + nl +
+              "                           decoderResumeFlushStatus = stepStatsBuffer[36].toInt()"
+          )
+          if n.count(map_anchor) != 1:
+              raise SystemExit("Resume timing Kotlin mapping anchor mismatch")
+          n = n.replace(map_anchor, map_extra, 1)
+          native.write_text(n)
+
+          main = root / "MainActivity.kt"
+          a = main.read_text()
+          event_anchor = "                          val decoderResumeFirstOutputPtsUs: Long"
+          event_extra = (
+              event_anchor + "," + nl +
+              "                          val decoderResumeCoalesced: Int," + nl +
+              "                          val decoderResumeArmAgeUs: Long," + nl +
+              "                          val decoderResumeSeekUs: Long," + nl +
+              "                          val decoderResumeSeekStatus: Int," + nl +
+              "                          val decoderResumeFlushUs: Long," + nl +
+              "                          val decoderResumeFlushStatus: Int"
+          )
+          if a.count(event_anchor) != 1:
+              raise SystemExit("Resume timing pipeline event anchor mismatch")
+          a = a.replace(event_anchor, event_extra, 1)
+
+          record_anchor = "decoderResumeSuccess: Int, decoderResumeFailures: Int,\n                       decoderResumeTargetUs: Long, decoderResumeFirstOutputPtsUs: Long"
+          record_extra = (
+              "decoderResumeSuccess: Int, decoderResumeFailures: Int,\n" +
+              "                       decoderResumeTargetUs: Long, decoderResumeFirstOutputPtsUs: Long,\n" +
+              "                       decoderResumeCoalesced: Int, decoderResumeArmAgeUs: Long,\n" +
+              "                       decoderResumeSeekUs: Long, decoderResumeSeekStatus: Int,\n" +
+              "                       decoderResumeFlushUs: Long, decoderResumeFlushStatus: Int"
+          )
+          if a.count(record_anchor) != 1:
+              raise SystemExit("Resume timing record signature anchor mismatch")
+          a = a.replace(record_anchor, record_extra, 1)
+
+          construct_anchor = "decoderResumeFailures, decoderResumeTargetUs, decoderResumeFirstOutputPtsUs"
+          construct_extra = (
+              construct_anchor + ",\n" +
+              "                               decoderResumeCoalesced, decoderResumeArmAgeUs, decoderResumeSeekUs,\n" +
+              "                               decoderResumeSeekStatus, decoderResumeFlushUs, decoderResumeFlushStatus"
+          )
+          if a.count(construct_anchor) != 1:
+              raise SystemExit("Resume timing event constructor anchor mismatch")
+          a = a.replace(construct_anchor, construct_extra, 1)
+
+          call_anchor = "decoderResumeFirstOutputPtsUs = res.decoderResumeFirstOutputPtsUs"
+          call_extra = (
+              call_anchor + ",\n" +
+              "                       decoderResumeCoalesced = res.decoderResumeCoalesced,\n" +
+              "                       decoderResumeArmAgeUs = res.decoderResumeArmAgeUs,\n" +
+              "                       decoderResumeSeekUs = res.decoderResumeSeekUs,\n" +
+              "                       decoderResumeSeekStatus = res.decoderResumeSeekStatus,\n" +
+              "                       decoderResumeFlushUs = res.decoderResumeFlushUs,\n" +
+              "                       decoderResumeFlushStatus = res.decoderResumeFlushStatus"
+          )
+          if a.count(call_anchor) != 1:
+              raise SystemExit("Resume timing record assignment anchor mismatch")
+          a = a.replace(call_anchor, call_extra, 1)
+
+          report_anchor = 'sb.appendLine("  Resume PTS: target='
+          idx = a.find(report_anchor)
+          if idx < 0:
+              raise SystemExit("Resume timing report anchor mismatch")
+          line_end = a.find(nl, idx)
+          if line_end < 0:
+              raise SystemExit("Resume timing report line malformed")
+          report_line = (
+              nl + '                          sb.appendLine("  Resume timing: coalesced=${pipelineSnap.lastOrNull()?.decoderResumeCoalesced ?: 0} armAge=${pipelineSnap.lastOrNull()?.decoderResumeArmAgeUs ?: -1L}us seek=${pipelineSnap.lastOrNull()?.decoderResumeSeekUs ?: -1L}us seekStatus=${pipelineSnap.lastOrNull()?.decoderResumeSeekStatus ?: -999} flush=${pipelineSnap.lastOrNull()?.decoderResumeFlushUs ?: -1L}us flushStatus=${pipelineSnap.lastOrNull()?.decoderResumeFlushStatus ?: -999}")'
+          )
+          a = a[:line_end] + report_line + a[line_end:]
+          main.write_text(a)
+          print("Added coalesced-request count plus measured seek/flush duration and status; playback behavior is unchanged.")
+          PY
+
+          grep -q 'diagResumeCoalesced' app/src/main/cpp/scrub_engine.cpp
+          grep -q 'diagResumeSeekUs' app/src/main/cpp/scrub_engine.cpp
+          grep -q 'diagResumeFlushUs' app/src/main/cpp/scrub_engine.cpp
+          grep -q 'LongArray(37)' app/src/main/java/com/cupcake/scrubengine/NativeScrubEngine.kt
+          grep -q 'Resume timing:' app/src/main/java/com/cupcake/scrubengine/MainActivity.kt
+          echo "Pause/resume coalescing and seek/flush diagnostics validated."
+
       - name: Build debug APK
         run: |
           gradle --no-daemon --stacktrace assembleDebug
