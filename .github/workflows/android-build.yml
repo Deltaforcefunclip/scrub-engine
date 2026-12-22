@@ -2811,6 +2811,40 @@ jobs:
           grep -q 'AMediaCodec_start(eng->codec)' app/src/main/cpp/scrub_engine.cpp
           echo "Playback codec Flushed -> Executing transition validated."
 
+      - name: Measure individual decoder waits during playback recovery
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path("app/src/main/cpp/scrub_engine.cpp")
+          s = p.read_text()
+          input_old = "diagInputWaitUs += nowUs() - inputWaitStartUs;"
+          input_new = "diagInputWaitUs = std::max<int64_t>(diagInputWaitUs, nowUs() - inputWaitStartUs);"
+          if s.count(input_old) != 1:
+              raise SystemExit(f"Input wait timing anchor mismatch: {s.count(input_old)}")
+          s = s.replace(input_old, input_new, 1)
+
+          output_old = "diagOutputWaitUs += nowUs() - outputWaitStartUs;"
+          output_new = "diagOutputWaitUs = std::max<int64_t>(diagOutputWaitUs, nowUs() - outputWaitStartUs);"
+          if s.count(output_old) != 1:
+              raise SystemExit(f"Output wait timing anchor mismatch: {s.count(output_old)}")
+          s = s.replace(output_old, output_new, 1)
+
+          pre_old = "diagOutputWaitUs += nowUs() - readyWaitStartUs;"
+          pre_new = "diagOutputWaitUs = std::max<int64_t>(diagOutputWaitUs, nowUs() - readyWaitStartUs);"
+          if s.count(pre_old) != 1:
+              raise SystemExit(f"Pre-drain output wait anchor mismatch: {s.count(pre_old)}")
+          s = s.replace(pre_old, pre_new, 1)
+
+          if "#include <algorithm>" not in s:
+              s = s.replace("#include <atomic>\n", "#include <algorithm>\n#include <atomic>\n", 1)
+          p.write_text(s)
+          print("Input/output wait metrics now retain the longest individual dequeue call per native request, rather than summing polls.")
+          PY
+          grep -q 'diagInputWaitUs = std::max<int64_t>' app/src/main/cpp/scrub_engine.cpp
+          grep -q 'diagOutputWaitUs = std::max<int64_t>' app/src/main/cpp/scrub_engine.cpp
+          echo "Per-call decoder wait instrumentation validated."
+
       - name: Build debug APK
         run: |
           gradle --no-daemon --stacktrace assembleDebug
