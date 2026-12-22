@@ -2854,66 +2854,90 @@ jobs:
           s = p.read_text()
           nl = chr(10)
 
-          state = "    private var isPlaying = false"
-          extra = (
-              nl + "    private var diagPlayLoopEntries = 0L" +
-              nl + "    private var diagPlayStepRequests = 0L" +
-              nl + "    private var diagPlayStepCallbacks = 0L" +
-              nl + "    private var diagPlayPendingRetries = 0L" +
-              nl + "    private var diagPlayStoppedCallbacks = 0L"
+          # Keep trace state inside DiagnosticLogger, where buildReport() lives.
+          logger_anchor = "        private val timeFmt = SimpleDateFormat(\"HH:mm:ss.SSS\", Locale.US)"
+          logger_extra = (
+              nl + "        private var playLoopEntries = 0L" +
+              nl + "        private var playStepRequests = 0L" +
+              nl + "        private var playStepCallbacks = 0L" +
+              nl + "        private var playPendingRetries = 0L" +
+              nl + "        private var playStoppedCallbacks = 0L"
           )
-          if s.count(state) != 1:
-              raise SystemExit("Playback trace state anchor mismatch")
-          s = s.replace(state, state + extra, 1)
+          if s.count(logger_anchor) != 1:
+              raise SystemExit("DiagnosticLogger state anchor mismatch")
+          s = s.replace(logger_anchor, logger_anchor + logger_extra, 1)
 
-          start = s.index("    private fun runNextPlayFrame()")
-          end = s.find(nl + "    private fun ", start + 1)
-          if end < 0:
-              raise SystemExit("Could not isolate runNextPlayFrame")
-          method = s[start:end]
+          methods_anchor = "        fun eventCount(): Int = synchronized(lock) { events.size }"
+          methods = (
+              nl + nl + "        fun tracePlayLoopEntry() { synchronized(lock) { playLoopEntries++ } }" +
+              nl + "        fun tracePlayStepRequest() { synchronized(lock) { playStepRequests++ } }" +
+              nl + "        fun tracePlayStepCallback(stopped: Boolean) { synchronized(lock) { playStepCallbacks++; if (stopped) playStoppedCallbacks++ } }" +
+              nl + "        fun tracePlayPendingRetry() { synchronized(lock) { playPendingRetries++ } }"
+          )
+          if s.count(methods_anchor) != 1:
+              raise SystemExit("DiagnosticLogger methods anchor mismatch")
+          s = s.replace(methods_anchor, methods_anchor + methods, 1)
 
-          brace = method.find("{")
-          if brace < 0:
-              raise SystemExit("Playback loop opening brace missing")
-          method = method[:brace+1] + nl + "        diagPlayLoopEntries++" + method[brace+1:]
-
-          call = "stepFrameInClip("
-          if method.count(call) != 1:
-              raise SystemExit(f"Playback native request anchor mismatch: {method.count(call)}")
-          idx = method.index(call)
-          line_start = method.rfind(nl, 0, idx) + 1
-          method = method[:line_start] + "            diagPlayStepRequests++" + nl + method[line_start:]
-
-          callback_anchor = "                if (!isPlaying) return@stepFrameInClip"
-          if method.count(callback_anchor) != 1:
-              raise SystemExit("Playback callback return anchor mismatch")
-          method = method.replace(
-              callback_anchor,
-              "                diagPlayStepCallbacks++" + nl +
-              "                if (!isPlaying) { diagPlayStoppedCallbacks++; return@stepFrameInClip }",
+          reset_anchor = "            synchronized(lock) { events.clear() }"
+          if s.count(reset_anchor) != 1:
+              raise SystemExit("DiagnosticLogger reset anchor mismatch")
+          s = s.replace(
+              reset_anchor,
+              "            synchronized(lock) { events.clear(); playLoopEntries = 0L; playStepRequests = 0L; playStepCallbacks = 0L; playPendingRetries = 0L; playStoppedCallbacks = 0L }",
               1
           )
 
-          retry_anchor = "if (!res.success && !res.isEos && res.framesSkipped < 0)"
+          report_anchor = '            sb.appendLine("[STATISTIK PERFORMA]")'
+          report_line = (
+              '            val playTrace = synchronized(lock) { "loop=$playLoopEntries request=$playStepRequests callback=$playStepCallbacks retry=$playPendingRetries stopped=$playStoppedCallbacks" }' + nl +
+              '            sb.appendLine("  PLAY_FRAME control: $playTrace")' + nl
+          )
+          if s.count(report_anchor) != 1:
+              raise SystemExit("DiagnosticLogger report anchor mismatch")
+          s = s.replace(report_anchor, report_line + report_anchor, 1)
+
+          method_start = s.index("    private fun runNextPlayFrame()")
+          method_end = s.find(nl + "    private fun ", method_start + 1)
+          if method_end < 0:
+              raise SystemExit("Could not isolate runNextPlayFrame")
+          method = s[method_start:method_end]
+
+          opening = method.find("{")
+          if opening < 0:
+              raise SystemExit("Playback loop opening brace missing")
+          method = method[:opening+1] + nl + "        diagnostics.tracePlayLoopEntry()" + method[opening+1:]
+
+          call = "        eng.stepFrameInClip("
+          if method.count(call) != 1:
+              raise SystemExit(f"Playback native request anchor mismatch: {method.count(call)}")
+          method = method.replace(call, "        diagnostics.tracePlayStepRequest()" + nl + call, 1)
+
+          callback_anchor = "                if (!isPlaying) return@stepFrameInClip"
+          if method.count(callback_anchor) != 1:
+              raise SystemExit("Playback callback anchor mismatch")
+          method = method.replace(
+              callback_anchor,
+              "                diagnostics.tracePlayStepCallback(!isPlaying)" + nl + callback_anchor,
+              1
+          )
+
+          retry_anchor = "                if (!res.success && !res.isEos && res.framesSkipped < 0) {"
           if method.count(retry_anchor) != 1:
               raise SystemExit("Playback pending retry anchor mismatch")
-          method = method.replace(retry_anchor, retry_anchor + " { diagPlayPendingRetries++ }", 1)
-
-          s = s[:start] + method + s[end:]
-
-          report = '            sb.appendLine("[STATISTIK PERFORMA]")'
-          if s.count(report) != 1:
-              raise SystemExit("Playback diagnostic report anchor mismatch")
-          line = (
-              '            sb.appendLine("  PLAY_FRAME control: loop=$diagPlayLoopEntries request=$diagPlayStepRequests callback=$diagPlayStepCallbacks retry=$diagPlayPendingRetries stopped=$diagPlayStoppedCallbacks")' + nl
+          method = method.replace(
+              retry_anchor,
+              retry_anchor + nl + "                    diagnostics.tracePlayPendingRetry()",
+              1
           )
-          s = s.replace(report, line + report, 1)
+
+          s = s[:method_start] + method + s[method_end:]
           p.write_text(s)
-          print("Added in-app counters for PLAY_FRAME loop entries, native step submissions, callbacks, pending retries, and callbacks discarded after pause.")
+          print("Added PLAY_FRAME control-flow counters inside DiagnosticLogger.")
           PY
 
           grep -q 'PLAY_FRAME control:' app/src/main/java/com/cupcake/scrubengine/MainActivity.kt
-          grep -q 'diagPlayStepRequests++' app/src/main/java/com/cupcake/scrubengine/MainActivity.kt
+          grep -q 'diagnostics.tracePlayStepRequest()' app/src/main/java/com/cupcake/scrubengine/MainActivity.kt
+          grep -q 'fun tracePlayStepCallback' app/src/main/java/com/cupcake/scrubengine/MainActivity.kt
           echo "PLAY_FRAME control-flow diagnostics validated."
 
       - name: Build debug APK
