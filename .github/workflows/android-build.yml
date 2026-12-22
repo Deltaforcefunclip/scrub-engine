@@ -3221,21 +3221,25 @@ jobs:
 
           main = root / "MainActivity.kt"
           a = main.read_text()
-          event_anchor = "                          val decoderResumeFirstOutputPtsUs: Long"
+          event_match = re.search(r"(?m)^(\s*val\s+decoderResumeFirstOutputPtsUs\s*:\s*Long)\s*,?\s*$", a)
+          if not event_match:
+              raise SystemExit("Resume timing pipeline event field not found")
+          event_anchor = event_match.group(1)
+          event_indent = re.match(r"\s*", event_anchor).group(0)
           event_extra = (
               event_anchor + "," + nl +
-              "                          val decoderResumeCoalesced: Int," + nl +
-              "                          val decoderResumeArmAgeUs: Long," + nl +
-              "                          val decoderResumeSeekUs: Long," + nl +
-              "                          val decoderResumeSeekStatus: Int," + nl +
-              "                          val decoderResumeFlushUs: Long," + nl +
-              "                          val decoderResumeFlushStatus: Int"
+              event_indent + "val decoderResumeCoalesced: Int," + nl +
+              event_indent + "val decoderResumeArmAgeUs: Long," + nl +
+              event_indent + "val decoderResumeSeekUs: Long," + nl +
+              event_indent + "val decoderResumeSeekStatus: Int," + nl +
+              event_indent + "val decoderResumeFlushUs: Long," + nl +
+              event_indent + "val decoderResumeFlushStatus: Int"
           )
-          if a.count(event_anchor) != 1:
-              raise SystemExit("Resume timing pipeline event anchor mismatch")
-          a = a.replace(event_anchor, event_extra, 1)
+          a = a[:event_match.start()] + event_extra + a[event_match.end():]
 
-          record_anchor = "decoderResumeSuccess: Int, decoderResumeFailures: Int,\n                       decoderResumeTargetUs: Long, decoderResumeFirstOutputPtsUs: Long"
+          record_match = re.search(r"decoderResumeSuccess\s*:\s*Int\s*,\s*decoderResumeFailures\s*:\s*Int\s*,\s*decoderResumeTargetUs\s*:\s*Long\s*,\s*decoderResumeFirstOutputPtsUs\s*:\s*Long", a)
+          if not record_match:
+              raise SystemExit("Resume timing record signature fields not found")
           record_extra = (
               "decoderResumeSuccess: Int, decoderResumeFailures: Int,\n" +
               "                       decoderResumeTargetUs: Long, decoderResumeFirstOutputPtsUs: Long,\n" +
@@ -3243,19 +3247,17 @@ jobs:
               "                       decoderResumeSeekUs: Long, decoderResumeSeekStatus: Int,\n" +
               "                       decoderResumeFlushUs: Long, decoderResumeFlushStatus: Int"
           )
-          if a.count(record_anchor) != 1:
-              raise SystemExit("Resume timing record signature anchor mismatch")
-          a = a.replace(record_anchor, record_extra, 1)
+          a = a[:record_match.start()] + record_extra + a[record_match.end():]
 
-          construct_anchor = "decoderResumeFailures, decoderResumeTargetUs, decoderResumeFirstOutputPtsUs"
+          construct_match = re.search(r"decoderResumeFailures\s*,\s*decoderResumeTargetUs\s*,\s*decoderResumeFirstOutputPtsUs", a)
+          if not construct_match:
+              raise SystemExit("Resume timing event constructor fields not found")
           construct_extra = (
-              construct_anchor + ",\n" +
+              "decoderResumeFailures, decoderResumeTargetUs, decoderResumeFirstOutputPtsUs,\n" +
               "                               decoderResumeCoalesced, decoderResumeArmAgeUs, decoderResumeSeekUs,\n" +
               "                               decoderResumeSeekStatus, decoderResumeFlushUs, decoderResumeFlushStatus"
           )
-          if a.count(construct_anchor) != 1:
-              raise SystemExit("Resume timing event constructor anchor mismatch")
-          a = a.replace(construct_anchor, construct_extra, 1)
+          a = a[:construct_match.start()] + construct_extra + a[construct_match.end():]
 
           call_anchor = "decoderResumeFirstOutputPtsUs = res.decoderResumeFirstOutputPtsUs"
           call_extra = (
