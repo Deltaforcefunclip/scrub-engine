@@ -2376,6 +2376,7 @@ jobs:
               anchor + "\n" +
               "                      if (info.size > 0 && diagResumeSuccess > 0 && diagResumeFirstOutputPtsUs < 0) {\n" +
               "                          diagResumeFirstOutputPtsUs = info.presentationTimeUs;\n" +
+              "                          diagResumeFirstOutputCostUs = nowUs() - diagResumeStartWallUs;\n" +
               "                      }"
           )
           s = s.replace(anchor, capture, 1)
@@ -3322,7 +3323,7 @@ jobs:
           if line_end < 0:
               raise SystemExit("Resume report line boundary missing")
           a = a[:line_end] + '''
-                          sb.appendLine("  Resume cost: seek=${pipelineSnap.lastOrNull()?.decoderResumeSeekCostUs?.div(1000.0) ?: -1.0}ms flush=${pipelineSnap.lastOrNull()?.decoderResumeFlushCostUs?.div(1000.0) ?: -1.0}ms recovery=${pipelineSnap.lastOrNull()?.decoderResumeRecoveryCostUs?.div(1000.0) ?: -1.0}ms")''' + a[line_end:]
+                          sb.appendLine("  Resume cost: seek=${pipelineSnap.lastOrNull()?.decoderResumeSeekCostUs?.div(1000.0) ?: -1.0}ms flush=${pipelineSnap.lastOrNull()?.decoderResumeFlushCostUs?.div(1000.0) ?: -1.0}ms recovery=${pipelineSnap.lastOrNull()?.decoderResumeRecoveryCostUs?.div(1000.0) ?: -1.0}ms firstOutput=${pipelineSnap.lastOrNull()?.decoderResumeFirstOutputCostUs?.div(1000.0) ?: -1.0}ms")''' + a[line_end:]
           main.write_text(a)
           print("Resume seek, codec flush, and total recovery costs are now exported into the copyable diagnostic report.")
           PY
