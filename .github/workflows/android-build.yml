@@ -2990,6 +2990,55 @@ jobs:
           grep -q '++eng->diagResumeSuccess' app/src/main/cpp/scrub_engine.cpp
           echo "Final pause-recovery instrumentation validated."
 
+      - name: Bound each playback resume recovery call and fix its counters
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          p = Path("app/src/main/cpp/scrub_engine.cpp")
+          s = p.read_text()
+
+          old = "env, true, &candidatePts, &frameEos, true, -1, playTargetUs, (resumeCatchup ? 4 : 1), 0);"
+          if s.count(old) != 1:
+              raise SystemExit(f"Resume poll budget anchor mismatch: {s.count(old)}")
+          s = s.replace(old,
+                        "env, true, &candidatePts, &frameEos, true, -1, playTargetUs, 1, 0);",
+                        1)
+
+          start = "media_status_t resumeStartStatus = AMediaCodec_start(eng->codec);"
+          if s.count(start) != 1:
+              raise SystemExit("Resume codec start anchor mismatch")
+          status = "if (resumeStartStatus != AMEDIA_OK) {"
+          pos = s.index(status, s.index(start))
+          close = s.find("\\n                   }", pos)
+          if close < 0:
+              close = s.find("\\n        }", pos)
+          if close < 0:
+              raise SystemExit("Resume codec start failure block end mismatch")
+          close_end = close + len("\\n                   }") if s.startswith("\\n                   }", close) else close + len("\\n        }")
+          block = s[pos:close_end]
+          if "diagResumeFailures" not in block:
+              block = block.replace(status, status + "\\n                       ++eng->diagResumeFailures;", 1)
+              s = s[:pos] + block + s[close_end:]
+          after = s.index(start)
+          status_pos = s.index(status, after)
+          close = s.find("\\n                   }", status_pos)
+          if close < 0:
+              close = s.find("\\n        }", status_pos)
+          close_end = close + len("\\n                   }") if s.startswith("\\n                   }", close) else close + len("\\n        }")
+          tail = s[close_end:close_end+120]
+          if "diagResumeSuccess" not in tail:
+              s = s[:close_end] + "\\n                   ++eng->diagResumeSuccess;" + s[close_end:]
+
+          p.write_text(s)
+          print("Resume recovery now performs one bounded decoder poll per callback; success/failure counters track the final flush/start path.")
+          PY
+          grep -q 'playTargetUs, 1, 0);' app/src/main/cpp/scrub_engine.cpp
+          grep -q '++eng->diagResumeSuccess' app/src/main/cpp/scrub_engine.cpp
+          grep -q '++eng->diagResumeFailures' app/src/main/cpp/scrub_engine.cpp
+          echo "Incremental resume recovery and counters validated."
+
       - name: Build debug APK
         run: |
           gradle --no-daemon --stacktrace assembleDebug
