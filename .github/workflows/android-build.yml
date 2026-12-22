@@ -3154,18 +3154,23 @@ jobs:
               "stats[25] = eng->diagResumeRequests.load(std::memory_order_relaxed);", s, count=1)
           if export_count != 1:
               raise SystemExit("Resume request stats export statement not found")
-          export_anchor = "stats[30] = eng->diagResumeFirstOutputPtsUs;"
+          import re
+          export_match = re.search(r"(?m)^(\\s*stats\\[(\\d+)\\]\\s*=\\s*eng->diagResumeFirstOutputPtsUs\\s*;)", s)
+          if not export_match:
+              raise SystemExit("Resume first-output stats export not found")
+          export_anchor = export_match.group(1)
+          first_output_index = int(export_match.group(2))
+          if first_output_index + 6 >= 37:
+              raise SystemExit("Resume stats export index exceeds diagnostic buffer")
           export_extra = (
               export_anchor + nl +
-              "        stats[31] = eng->diagResumeCoalesced.load(std::memory_order_relaxed);" + nl +
-              "        stats[32] = eng->diagResumeArmAgeUs;" + nl +
-              "        stats[33] = eng->diagResumeSeekUs;" + nl +
-              "        stats[34] = eng->diagResumeSeekStatus;" + nl +
-              "        stats[35] = eng->diagResumeFlushUs;" + nl +
-              "        stats[36] = eng->diagResumeFlushStatus;"
+              f"        stats[{first_output_index + 1}] = eng->diagResumeCoalesced.load(std::memory_order_relaxed);" + nl +
+              f"        stats[{first_output_index + 2}] = eng->diagResumeArmAgeUs;" + nl +
+              f"        stats[{first_output_index + 3}] = eng->diagResumeSeekUs;" + nl +
+              f"        stats[{first_output_index + 4}] = eng->diagResumeSeekStatus;" + nl +
+              f"        stats[{first_output_index + 5}] = eng->diagResumeFlushUs;" + nl +
+              f"        stats[{first_output_index + 6}] = eng->diagResumeFlushStatus;"
           )
-          if s.count(export_anchor) != 1:
-              raise SystemExit("Resume timing stats export anchor mismatch")
           s = s.replace(export_anchor, export_extra, 1)
           s = s.replace("jlong stats[31] =", "jlong stats[37] =", 1)
           s = s.replace("env->SetLongArrayRegion(outStats, 0, 31, stats);",
