@@ -3241,15 +3241,16 @@ jobs:
           if part.count("jlong stats[31] =") != 1:
               raise SystemExit("Native resume stats array size mismatch")
           part = part.replace("jlong stats[31] =", "jlong stats[34] =", 1)
-          old = "stats[30] = eng->diagResumeFirstOutputPtsUs;\n              env->SetLongArrayRegion(outStats, 0, 31, stats);"
-          new = """stats[30] = eng->diagResumeFirstOutputPtsUs;
+          import re
+          export_pattern = r"stats\\[30\\]\\s*=\\s*eng->diagResumeFirstOutputPtsUs;\\s*env->SetLongArrayRegion\\(outStats,\\s*0,\\s*31,\\s*stats\\);"
+          export_replacement = """stats[30] = eng->diagResumeFirstOutputPtsUs;
               stats[31] = eng->diagResumeSeekCostUs;
               stats[32] = eng->diagResumeFlushCostUs;
               stats[33] = eng->diagResumeRecoveryCostUs;
               env->SetLongArrayRegion(outStats, 0, 34, stats);"""
-          if part.count(old) != 1:
+          part, export_count = re.subn(export_pattern, export_replacement, part, count=1)
+          if export_count != 1:
               raise SystemExit("Native resume stats export anchor mismatch")
-          part = part.replace(old, new, 1)
           c = c[:fn] + part + c[end:]
           cpp.write_text(c)
 
