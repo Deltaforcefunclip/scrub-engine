@@ -2963,7 +2963,7 @@ jobs:
           p = Path("app/src/main/cpp/scrub_engine.cpp")
           s = p.read_text()
           fn = s.index("Java_com_cupcake_scrubengine_NativeScrubEngine_nativeStepFrame(")
-          end = s.find("\\nJNIEXPORT ", fn + 1)
+          end = s.find("\nJNIEXPORT ", fn + 1)
           if end < 0:
               raise SystemExit("nativeStepFrame end not found")
           part = s[fn:end]
@@ -2988,12 +2988,12 @@ jobs:
           block = part[begin:close + 1]
 
           if "++eng->diagResumeAttempts;" not in block:
-              block = block.replace(pending, pending + "\\n        ++eng->diagResumeAttempts;", 1)
+              block = block.replace(pending, pending + "\n        ++eng->diagResumeAttempts;", 1)
           target = "const int64_t resumeTarget = std::max<int64_t>(0, eng->lastPtsUs + eng->frameDeltaUs);"
           if block.count(target) != 1:
               raise SystemExit("Playback resume target anchor mismatch")
           if "eng->diagResumeTargetUs = resumeTarget;" not in block:
-              block = block.replace(target, target + "\\n        eng->diagResumeTargetUs = resumeTarget;\\n        eng->diagResumeFirstOutputPtsUs = -1;", 1)
+              block = block.replace(target, target + "\n        eng->diagResumeTargetUs = resumeTarget;\n        eng->diagResumeFirstOutputPtsUs = -1;", 1)
 
           if "AMediaCodec_flush(eng->codec);" in block:
               flush = "AMediaCodec_flush(eng->codec);"
@@ -3007,7 +3007,7 @@ jobs:
               block = block.replace(flush, checked, 1)
           elif "if (!resumeReady) {" in block:
               fail = "if (!resumeReady) {"
-              block = block.replace(fail, fail + "\\n                      ++eng->diagResumeFailures;", 1)
+              block = block.replace(fail, fail + "\n                      ++eng->diagResumeFailures;", 1)
               fail_pos = block.index(fail)
               b = block.index("{", fail_pos)
               d = 0
@@ -3021,7 +3021,7 @@ jobs:
                           break
               if fail_end < 0:
                   raise SystemExit("Resume codec failure block is unbalanced")
-              block = block[:fail_end + 1] + "\\n                  ++eng->diagResumeSuccess;" + block[fail_end + 1:]
+              block = block[:fail_end + 1] + "\n                  ++eng->diagResumeSuccess;" + block[fail_end + 1:]
               # The old broad search accidentally attached flush success accounting
               # to the reverse-step flush. Restore that unrelated path unchanged.
               wrong = """media_status_t resumeFlushStatus = AMediaCodec_flush(eng->codec);
