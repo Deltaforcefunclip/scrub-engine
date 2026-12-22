@@ -2845,6 +2845,77 @@ jobs:
           grep -q 'diagOutputWaitUs = std::max<int64_t>' app/src/main/cpp/scrub_engine.cpp
           echo "Per-call decoder wait instrumentation validated."
 
+      - name: Trace PLAY_FRAME scheduling and resume callback flow
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path("app/src/main/java/com/cupcake/scrubengine/MainActivity.kt")
+          s = p.read_text()
+          nl = chr(10)
+
+          state = "    private var isPlaying = false"
+          extra = (
+              nl + "    private var diagPlayLoopEntries = 0L" +
+              nl + "    private var diagPlayStepRequests = 0L" +
+              nl + "    private var diagPlayStepCallbacks = 0L" +
+              nl + "    private var diagPlayPendingRetries = 0L" +
+              nl + "    private var diagPlayStoppedCallbacks = 0L"
+          )
+          if s.count(state) != 1:
+              raise SystemExit("Playback trace state anchor mismatch")
+          s = s.replace(state, state + extra, 1)
+
+          start = s.index("    private fun runNextPlayFrame()")
+          end = s.find(nl + "    private fun ", start + 1)
+          if end < 0:
+              raise SystemExit("Could not isolate runNextPlayFrame")
+          method = s[start:end]
+
+          brace = method.find("{")
+          if brace < 0:
+              raise SystemExit("Playback loop opening brace missing")
+          method = method[:brace+1] + nl + "        diagPlayLoopEntries++" + method[brace+1:]
+
+          call = "stepFrameInClip("
+          if method.count(call) != 1:
+              raise SystemExit(f"Playback native request anchor mismatch: {method.count(call)}")
+          idx = method.index(call)
+          line_start = method.rfind(nl, 0, idx) + 1
+          method = method[:line_start] + "            diagPlayStepRequests++" + nl + method[line_start:]
+
+          callback_anchor = "                if (!isPlaying) return@stepFrameInClip"
+          if method.count(callback_anchor) != 1:
+              raise SystemExit("Playback callback return anchor mismatch")
+          method = method.replace(
+              callback_anchor,
+              "                diagPlayStepCallbacks++" + nl +
+              "                if (!isPlaying) { diagPlayStoppedCallbacks++; return@stepFrameInClip }",
+              1
+          )
+
+          retry_anchor = "if (!res.success && !res.isEos && res.framesSkipped < 0)"
+          if method.count(retry_anchor) != 1:
+              raise SystemExit("Playback pending retry anchor mismatch")
+          method = method.replace(retry_anchor, retry_anchor + " { diagPlayPendingRetries++ }", 1)
+
+          s = s[:start] + method + s[end:]
+
+          report = '            sb.appendLine("[STATISTIK PERFORMA]")'
+          if s.count(report) != 1:
+              raise SystemExit("Playback diagnostic report anchor mismatch")
+          line = (
+              '            sb.appendLine("  PLAY_FRAME control: loop=$diagPlayLoopEntries request=$diagPlayStepRequests callback=$diagPlayStepCallbacks retry=$diagPlayPendingRetries stopped=$diagPlayStoppedCallbacks")' + nl
+          )
+          s = s.replace(report, line + report, 1)
+          p.write_text(s)
+          print("Added in-app counters for PLAY_FRAME loop entries, native step submissions, callbacks, pending retries, and callbacks discarded after pause.")
+          PY
+
+          grep -q 'PLAY_FRAME control:' app/src/main/java/com/cupcake/scrubengine/MainActivity.kt
+          grep -q 'diagPlayStepRequests++' app/src/main/java/com/cupcake/scrubengine/MainActivity.kt
+          echo "PLAY_FRAME control-flow diagnostics validated."
+
       - name: Build debug APK
         run: |
           gradle --no-daemon --stacktrace assembleDebug
