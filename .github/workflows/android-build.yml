@@ -3065,7 +3065,7 @@ jobs:
               start = s.find(anchor)
               if start < 0:
                   raise SystemExit("Could not find initial decoder surface setup")
-              line_start = s.rfind("\\n", 0, start) + 1
+              line_start = s.rfind("\n", 0, start) + 1
               end_anchor = "AMediaFormat_delete(fmt);"
               end = s.find(end_anchor, start)
               if end < 0:
@@ -3101,7 +3101,7 @@ jobs:
       }
       LOGI("CLIP_OPEN decoder ready mime=%s size=%dx%d fps=%.2f", mime, width, height, fps);
       AMediaFormat_delete(fmt);"""
-              replacement = "\\n".join(indent + line for line in body.splitlines())
+              replacement = "\n".join(indent + line for line in body.splitlines())
               s = s[:line_start] + replacement + s[end:]
               p.write_text(s)
           s = p.read_text()
