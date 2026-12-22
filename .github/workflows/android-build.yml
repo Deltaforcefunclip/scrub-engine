@@ -2573,20 +2573,14 @@ jobs:
         run: |
           python3 - <<'PY'
           from pathlib import Path
+          import re
 
           p = Path("app/src/main/cpp/scrub_engine.cpp")
           s = p.read_text()
           if "#include <algorithm>" not in s:
               s = s.replace("#include <atomic>\n", "#include <algorithm>\n#include <atomic>\n", 1)
 
-          fps_old = """        float fr = 0.0f;
-          if (!AMediaFormat_getFloat(fmt, AMEDIAFORMAT_KEY_FRAME_RATE, &fr)) {
-              int32_t fri = 0;
-              if (AMediaFormat_getInt32(fmt, AMEDIAFORMAT_KEY_FRAME_RATE, &fri)) fr = (float)fri;
-          }
-          fps = (fr >= 1.0f && fr <= 240.0f) ? fr : 30.0f;
-          frameDeltaUs = (int64_t)std::llround(1000000.0 / fps);"""
-          fps_new = """        // Container frame-rate metadata can be rounded or stale.
+          fps_new = """// Container frame-rate metadata can be rounded or stale.
           // Estimate cadence from the selected video track's presentation timestamps.
           float declaredFps = 0.0f;
           if (!AMediaFormat_getFloat(fmt, AMEDIAFORMAT_KEY_FRAME_RATE, &declaredFps)) {
@@ -2620,9 +2614,13 @@ jobs:
           }
           LOGI("VIDEO_CADENCE declared=%.2ffps measured=%.2ffps delta=%lldus samples=%zu",
                declaredFps, fps, (long long)frameDeltaUs, sampleIntervalsUs.size());"""
-          if s.count(fps_old) != 1:
-              raise SystemExit("Frame-rate metadata block mismatch")
-          s = s.replace(fps_old, fps_new, 1)
+          cadence_pattern = r"(?m)^([ \t]*)float fr = 0\\.0f;\\n.*?^\\1frameDeltaUs = \\(int64_t\\)std::llround\\(1000000\\.0 / fps\\);$"
+          cadence_match = re.search(cadence_pattern, s, re.S)
+          if cadence_match is None:
+              raise SystemExit("Could not locate decoder frame-rate metadata block")
+          indent = cadence_match.group(1)
+          cadence_code = "\\n".join(indent + line if line else "" for line in fps_new.split("\\n"))
+          s = s[:cadence_match.start()] + cadence_code + s[cadence_match.end():]
 
           egl_anchor = "        if (!eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) return false;\n"
           if s.count(egl_anchor) != 1:
