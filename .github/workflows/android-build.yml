@@ -2453,7 +2453,7 @@ jobs:
           cpp = Path("app/src/main/cpp/scrub_engine.cpp")
           c = cpp.read_text()
           old = "if (fastPlay && eng->decoderFlushPending.exchange(false, std::memory_order_acq_rel)) {"
-          new = "if (dir > 0 && eng->decoderFlushPending.exchange(false, std::memory_order_acq_rel)) {"
+          new = "if (eng->decoderFlushPending.exchange(false, std::memory_order_acq_rel)) {"
           if c.count(old) != 1:
               raise SystemExit("Forward-step resume recovery anchor mismatch")
           c = c.replace(old, new, 1)
@@ -2463,7 +2463,7 @@ jobs:
 
           echo "Validate adaptive automatic forward-step playback:"
           grep -q 'direction = 1,' app/src/main/java/com/cupcake/scrubengine/MainActivity.kt
-          grep -q 'if (dir > 0 && eng->decoderFlushPending.exchange' app/src/main/cpp/scrub_engine.cpp
+          grep -q 'if (eng->decoderFlushPending.exchange' app/src/main/cpp/scrub_engine.cpp
           echo "Adaptive automatic forward-step playback validated."
 
       - name: Build debug APK
