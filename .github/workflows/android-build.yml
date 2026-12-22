@@ -3213,19 +3213,12 @@ jobs:
               raise SystemExit("Resume recovery start anchor mismatch")
           c = c.replace(target, target + "\n        const int64_t resumeRecoveryStartUs = nowUs();", 1)
 
-          seek = "        AMediaExtractor_seekTo(eng->extractor, resumeTarget, AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC);"
-          if c.count(seek) != 1:
-              raise SystemExit("Resume extractor seek anchor mismatch")
-          c = c.replace(seek,
-              "        const int64_t resumeSeekStartUs = nowUs();\n" + seek +
-              "\n        eng->diagResumeSeekCostUs = nowUs() - resumeSeekStartUs;", 1)
-
-          flush = "        media_status_t resumeFlushStatus = AMediaCodec_flush(eng->codec);"
-          if c.count(flush) != 1:
-              raise SystemExit("Resume codec flush anchor mismatch")
-          c = c.replace(flush,
-              "        const int64_t resumeFlushStartUs = nowUs();\n" + flush +
-              "\n        eng->diagResumeFlushCostUs = nowUs() - resumeFlushStartUs;", 1)
+          seek_cost = "        const int64_t resumeSeekCostUs = nowUs() - resumeSeekStartUs;"
+          flush_cost = "        const int64_t resumeFlushCostUs = nowUs() - resumeFlushStartUs;"
+          if c.count(seek_cost) != 1 or c.count(flush_cost) != 1:
+              raise SystemExit("Existing resume seek/flush timing anchors mismatch")
+          c = c.replace(seek_cost, seek_cost + "\\n        eng->diagResumeSeekCostUs = resumeSeekCostUs;", 1)
+          c = c.replace(flush_cost, flush_cost + "\\n        eng->diagResumeFlushCostUs = resumeFlushCostUs;", 1)
 
           completion = "        eng->resumeCatchupTargetUs = resumeTarget;"
           if c.count(completion) != 1:
