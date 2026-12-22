@@ -2392,15 +2392,17 @@ jobs:
           matches = list(re.finditer(pattern, s))
           if len(matches) != 2:
               raise SystemExit(f"Expected initial and resume codec configure calls, found {len(matches)}")
-          for m in reversed(matches):
-              indent, codec_expr, format_expr = m.groups()
-              hints = (
-                  f'{indent}AMediaFormat_setInt32({format_expr}, "operating-rate", 60);\n'
-                  f'{indent}AMediaFormat_setInt32({format_expr}, "priority", 0);\n'
-              )
-              s = s[:m.start()] + hints + s[m.start():]
+          # The resume configure call is part of a chained if-condition.
+          # Insert standalone hint statements only before the initial call.
+          m = matches[0]
+          indent, codec_expr, format_expr = m.groups()
+          hints = (
+              f'{indent}AMediaFormat_setInt32({format_expr}, "operating-rate", 60);\n'
+              f'{indent}AMediaFormat_setInt32({format_expr}, "priority", 0);\n'
+          )
+          s = s[:m.start()] + hints + s[m.start():]
           p.write_text(s)
-          print("Configured both initial and resumed decoders with a 60fps operating-rate hint and real-time priority.")
+          print("Configured the initial decoder with a 60fps operating-rate hint and real-time priority.")
           PY
 
           grep -q '"operating-rate", 60' app/src/main/cpp/scrub_engine.cpp
