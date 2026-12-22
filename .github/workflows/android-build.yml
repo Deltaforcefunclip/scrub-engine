@@ -2940,6 +2940,56 @@ jobs:
           grep -q 'fun tracePlayStepCallback' app/src/main/java/com/cupcake/scrubengine/MainActivity.kt
           echo "PLAY_FRAME control-flow diagnostics validated."
 
+      - name: Correctly trace consumed pause recovery and callback outcomes
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path("app/src/main/cpp/scrub_engine.cpp")
+          s = p.read_text()
+          fn = s.index("Java_com_cupcake_scrubengine_NativeScrubEngine_nativeStepFrame(")
+          end = s.find("\\nJNIEXPORT ", fn + 1)
+          if end < 0:
+              raise SystemExit("nativeStepFrame end not found")
+          part = s[fn:end]
+
+          flush = "if (eng->decoderFlushPending.exchange(false, std::memory_order_acq_rel)) {"
+          if part.count(flush) != 1:
+              raise SystemExit("Consumed pause-recovery block mismatch")
+          part = part.replace(
+              flush,
+              flush + "\\n        ++eng->diagResumeAttempts;",
+              1
+          )
+
+          target = "const int64_t resumeTarget = std::max<int64_t>(0, eng->lastPtsUs + eng->frameDeltaUs);"
+          if part.count(target) != 1:
+              raise SystemExit("Final resume target anchor mismatch")
+          part = part.replace(
+              target,
+              target + "\\n        eng->diagResumeTargetUs = resumeTarget;\\n        eng->diagResumeFirstOutputPtsUs = -1;",
+              1
+          )
+
+          start = "media_status_t resumeStartStatus = AMediaCodec_start(eng->codec);"
+          if part.count(start) != 1:
+              raise SystemExit("Final codec restart anchor mismatch")
+          status_end = "if (resumeStartStatus != AMEDIA_OK) {"
+          status_pos = part.find(status_end, part.find(start))
+          close_pos = part.find("\\n        }", status_pos)
+          if status_pos < 0 or close_pos < 0:
+              raise SystemExit("Codec restart status block mismatch")
+          close_end = close_pos + len("\\n        }")
+          part = part[:close_end] + "\\n        ++eng->diagResumeSuccess;" + part[close_end:]
+
+          s = s[:fn] + part + s[end:]
+          p.write_text(s)
+          print("Resume attempts now count actual pending-flush consumption, not the obsolete codec-recreation path.")
+          PY
+          grep -q '++eng->diagResumeAttempts' app/src/main/cpp/scrub_engine.cpp
+          grep -q '++eng->diagResumeSuccess' app/src/main/cpp/scrub_engine.cpp
+          echo "Final pause-recovery instrumentation validated."
+
       - name: Build debug APK
         run: |
           gradle --no-daemon --stacktrace assembleDebug
