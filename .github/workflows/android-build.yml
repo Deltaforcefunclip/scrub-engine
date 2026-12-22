@@ -2955,6 +2955,60 @@ jobs:
           grep -q 'playTargetUs, 1, 0);' app/src/main/cpp/scrub_engine.cpp
           echo "Bounded resume decoder polling validated."
 
+      - name: Instrument the actual synchronous playback flush path
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path("app/src/main/cpp/scrub_engine.cpp")
+          s = p.read_text()
+          fn = s.index("Java_com_cupcake_scrubengine_NativeScrubEngine_nativeStepFrame(")
+          end = s.find("\\nJNIEXPORT ", fn + 1)
+          if end < 0:
+              raise SystemExit("nativeStepFrame end not found")
+          part = s[fn:end]
+
+          pending = "if (eng->decoderFlushPending.exchange(false, std::memory_order_acq_rel)) {"
+          if part.count(pending) != 1:
+              raise SystemExit("Actual playback flush-consumption anchor mismatch")
+          part = part.replace(
+              pending,
+              pending + "\\n        ++eng->diagResumeAttempts;",
+              1
+          )
+
+          target = "const int64_t resumeTarget = std::max<int64_t>(0, eng->lastPtsUs + eng->frameDeltaUs);"
+          if part.count(target) != 1:
+              raise SystemExit("Actual playback resume-target anchor mismatch")
+          part = part.replace(
+              target,
+              target + "\\n        eng->diagResumeTargetUs = resumeTarget;\\n        eng->diagResumeFirstOutputPtsUs = -1;",
+              1
+          )
+
+          flush = "AMediaCodec_flush(eng->codec);"
+          if part.count(flush) != 1:
+              raise SystemExit("Actual synchronous flush call mismatch")
+          checked = """media_status_t resumeFlushStatus = AMediaCodec_flush(eng->codec);
+                  if (resumeFlushStatus != AMEDIA_OK) {
+                      ++eng->diagResumeFailures;
+                      LOGE("PLAYBACK_RESUME flush failed: %d", (int)resumeFlushStatus);
+                      return JNI_FALSE;
+                  }
+                  ++eng->diagResumeSuccess;"""
+          part = part.replace(flush, checked, 1)
+
+          s = s[:fn] + part + s[end:]
+          p.write_text(s)
+          print("Resume diagnostics now count the actual pending-flush consumption and synchronous flush result.")
+          PY
+
+          grep -q '++eng->diagResumeAttempts' app/src/main/cpp/scrub_engine.cpp
+          grep -q '++eng->diagResumeSuccess' app/src/main/cpp/scrub_engine.cpp
+          grep -q '++eng->diagResumeFailures' app/src/main/cpp/scrub_engine.cpp
+          grep -q 'PLAYBACK_RESUME flush failed' app/src/main/cpp/scrub_engine.cpp
+          echo "Actual playback resume instrumentation validated."
+
       - name: Build debug APK
         run: |
           gradle --no-daemon --stacktrace assembleDebug
