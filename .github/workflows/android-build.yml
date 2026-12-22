@@ -3011,25 +3011,25 @@ jobs:
               raise SystemExit("Resume codec start anchor mismatch")
           status = "if (resumeStartStatus != AMEDIA_OK) {"
           pos = s.index(status, s.index(start))
-          close = s.find("\\n                   }", pos)
+          close = s.find("\n                   }", pos)
           if close < 0:
-              close = s.find("\\n        }", pos)
+              close = s.find("\n        }", pos)
           if close < 0:
               raise SystemExit("Resume codec start failure block end mismatch")
-          close_end = close + len("\\n                   }") if s.startswith("\\n                   }", close) else close + len("\\n        }")
+          close_end = close + len("\n                   }") if s.startswith("\n                   }", close) else close + len("\n        }")
           block = s[pos:close_end]
           if "diagResumeFailures" not in block:
-              block = block.replace(status, status + "\\n                       ++eng->diagResumeFailures;", 1)
+              block = block.replace(status, status + "\n                       ++eng->diagResumeFailures;", 1)
               s = s[:pos] + block + s[close_end:]
           after = s.index(start)
           status_pos = s.index(status, after)
-          close = s.find("\\n                   }", status_pos)
+          close = s.find("\n                   }", status_pos)
           if close < 0:
-              close = s.find("\\n        }", status_pos)
-          close_end = close + len("\\n                   }") if s.startswith("\\n                   }", close) else close + len("\\n        }")
+              close = s.find("\n        }", status_pos)
+          close_end = close + len("\n                   }") if s.startswith("\n                   }", close) else close + len("\n        }")
           tail = s[close_end:close_end+120]
           if "diagResumeSuccess" not in tail:
-              s = s[:close_end] + "\\n                   ++eng->diagResumeSuccess;" + s[close_end:]
+              s = s[:close_end] + "\n                   ++eng->diagResumeSuccess;" + s[close_end:]
 
           p.write_text(s)
           print("Resume recovery now performs one bounded decoder poll per callback; success/failure counters track the final flush/start path.")
