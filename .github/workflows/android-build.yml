@@ -3097,6 +3097,35 @@ jobs:
           print("::endgroup::")
           PY
 
+      - name: Inspect frame cadence and native worker scheduling
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          cpp = Path("app/src/main/cpp/scrub_engine.cpp").read_text()
+          kt = Path("app/src/main/java/com/cupcake/scrubengine/NativeScrubEngine.kt").read_text()
+          main = Path("app/src/main/java/com/cupcake/scrubengine/MainActivity.kt").read_text()
+
+          for label, source, terms in [
+              ("NATIVE frame cadence assignments", cpp, ("frameDeltaUs", "fps =")),
+              ("NATIVE step worker and dispatch", kt, ("fun stepFrameInClip", "nativeStepFrame", "worker", "post(")),
+              ("KOTLIN frame cadence mapping", main, ("frameDeltaMs", "frameRate", "fps", "frameDeltaUs"))
+          ]:
+              print(f"::group::{label}")
+              lines = source.splitlines()
+              selected = set()
+              for i, line in enumerate(lines):
+                  if any(term in line for term in terms):
+                      selected.update(range(max(0, i-5), min(len(lines), i+7)))
+              last = -2
+              for i in sorted(selected):
+                  if i > last + 1:
+                      print("...")
+                  print(f"{i+1}: {lines[i]}")
+                  last = i
+              print("::endgroup::")
+          PY
+
       - name: Build debug APK
         run: |
           gradle --no-daemon --stacktrace assembleDebug
