@@ -2159,6 +2159,11 @@ jobs:
                   AMediaFormat* resumeFormat = AMediaExtractor_getTrackFormat(eng->extractor, eng->videoTrackIndex);
                   const char* resumeMime = nullptr;
                   bool resumeReady = false;
+                  if (resumeFormat) {
+                      // Keep the recreated decoder on the same real-time settings as the initial decoder.
+                      AMediaFormat_setInt32(resumeFormat, "operating-rate", 60);
+                      AMediaFormat_setInt32(resumeFormat, "priority", 0);
+                  }
                   if (resumeFormat &&
                       AMediaFormat_getString(resumeFormat, AMEDIAFORMAT_KEY_MIME, &resumeMime) &&
                       resumeMime) {
