@@ -1638,7 +1638,7 @@ jobs:
                           if (!res.success && !res.isEos && res.framesSkipped < 0) {
                               playbackPendingRetries++
                               if (playbackPendingRetries <= 200) {
-                                  handler.postDelayed(playRunnable, 4L)
+                                  handler.postDelayed(playRunnable, 8L)
                                   return@stepFrameInClip
                               }
                           } else if (outSourceMs >= 0L) {
@@ -2421,15 +2421,15 @@ jobs:
           p = Path("app/src/main/java/com/cupcake/scrubengine/MainActivity.kt")
           s = p.read_text()
           old = "if (playbackPendingRetries <= 60)"
-          new = "if (playbackPendingRetries <= 750)"
+          new = "if (playbackPendingRetries <= 90)"
           if s.count(old) != 1:
               raise SystemExit("Playback resume retry-window anchor mismatch")
           s = s.replace(old, new, 1)
           p.write_text(s)
-          print("Extended transient decoder warm-up retries from 60 to 750 ticks (up to about 3 seconds) so resume is not stopped before MediaCodec recovers.")
+          print("Kept resume warm-up bounded to 90 asynchronous retries (about 720ms) to avoid starving playback scheduling for several seconds.")
           PY
 
-          grep -q 'playbackPendingRetries <= 750' app/src/main/java/com/cupcake/scrubengine/MainActivity.kt
+          grep -q 'playbackPendingRetries <= 90' app/src/main/java/com/cupcake/scrubengine/MainActivity.kt
 
       - name: Build debug APK
         run: |
