@@ -3047,6 +3047,51 @@ jobs:
           grep -q '++eng->diagResumeFailures' app/src/main/cpp/scrub_engine.cpp
           echo "Playback resume recovery instrumentation validated."
 
+      - name: Require a valid decoder output surface and check codec startup
+        run: |
+          set -e
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("app/src/main/cpp/scrub_engine.cpp")
+          s = p.read_text()
+          old = """        if (window && initEglIfNeeded(window)) {
+                    ensureDecoderSurface(env);
+                }
+                AMediaCodec_configure(codec, fmt, decoderWindow, nullptr, 0);
+                AMediaCodec_start(codec);
+                AMediaFormat_delete(fmt);"""
+          new = """        if (!window || !initEglIfNeeded(window) || !ensureDecoderSurface(env) || !decoderWindow) {
+                    LOGE("CLIP_OPEN decoder surface unavailable window=%p decoderWindow=%p", (void*)window, (void*)decoderWindow);
+                    AMediaFormat_delete(fmt);
+                    closeClipOnly();
+                    return false;
+                }
+                media_status_t configureStatus = AMediaCodec_configure(codec, fmt, decoderWindow, nullptr, 0);
+                if (configureStatus != AMEDIA_OK) {
+                    LOGE("CLIP_OPEN codec configure failed status=%d mime=%s size=%dx%d", (int)configureStatus, mime, width, height);
+                    AMediaFormat_delete(fmt);
+                    closeClipOnly();
+                    return false;
+                }
+                media_status_t startStatus = AMediaCodec_start(codec);
+                if (startStatus != AMEDIA_OK) {
+                    LOGE("CLIP_OPEN codec start failed status=%d mime=%s size=%dx%d", (int)startStatus, mime, width, height);
+                    AMediaFormat_delete(fmt);
+                    closeClipOnly();
+                    return false;
+                }
+                LOGI("CLIP_OPEN decoder ready mime=%s size=%dx%d fps=%.2f", mime, width, height, fps);
+                AMediaFormat_delete(fmt);"""
+          if s.count(old) != 1:
+              raise SystemExit("openClip configure/start block mismatch; refusing source edit")
+          s = s.replace(old, new, 1)
+          p.write_text(s)
+          PY
+          grep -q 'CLIP_OPEN decoder surface unavailable' app/src/main/cpp/scrub_engine.cpp
+          grep -q 'CLIP_OPEN codec configure failed' app/src/main/cpp/scrub_engine.cpp
+          grep -q 'CLIP_OPEN decoder ready' app/src/main/cpp/scrub_engine.cpp
+          echo "Decoder surface and codec startup checks validated."
+ 
       - name: Build debug APK
         run: |
           gradle --no-daemon --stacktrace assembleDebug
