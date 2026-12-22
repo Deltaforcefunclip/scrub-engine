@@ -2446,12 +2446,16 @@ jobs:
           old = "            direction = 2,"
           if method.count(old) != 1:
               raise SystemExit("PLAY_FRAME fast-mode direction anchor mismatch")
-          method = method.replace(old, "            direction = 1,", 1)
+          method = method.replace(old, "            direction = 3,", 1)
           a = a[:start] + method + a[end:]
           main.write_text(a)
 
           cpp = Path("app/src/main/cpp/scrub_engine.cpp")
           c = cpp.read_text()
+          fast_mode = "    bool fastPlay = (direction == 2);"
+          if c.count(fast_mode) != 1:
+              raise SystemExit("Dedicated PLAY_FRAME mode anchor mismatch")
+          c = c.replace(fast_mode, "    bool fastPlay = (direction == 3);", 1)
           old = "if (fastPlay && eng->decoderFlushPending.exchange(false, std::memory_order_acq_rel)) {"
           new = "if (eng->decoderFlushPending.exchange(false, std::memory_order_acq_rel)) {"
           if c.count(old) != 1:
@@ -2462,9 +2466,10 @@ jobs:
           PY
 
           echo "Validate adaptive automatic forward-step playback:"
-          grep -q 'direction = 1,' app/src/main/java/com/cupcake/scrubengine/MainActivity.kt
+          grep -q 'direction = 3,' app/src/main/java/com/cupcake/scrubengine/MainActivity.kt
+          grep -q 'bool fastPlay = (direction == 3);' app/src/main/cpp/scrub_engine.cpp
           grep -q 'if (eng->decoderFlushPending.exchange' app/src/main/cpp/scrub_engine.cpp
-          echo "Adaptive automatic forward-step playback validated."
+          echo "Real-time adaptive automatic forward-step playback validated; manual STEP MAJU remains separate."
 
       - name: Build debug APK
         run: |
