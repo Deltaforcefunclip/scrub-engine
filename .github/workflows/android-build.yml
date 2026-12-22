@@ -2987,8 +2987,10 @@ jobs:
           )
 
           flush = "AMediaCodec_flush(eng->codec);"
-          if part.count(flush) != 1:
-              raise SystemExit("Actual synchronous flush call mismatch")
+          pending_pos = part.find(pending)
+          flush_pos = part.find(flush, pending_pos)
+          if pending_pos < 0 or flush_pos < 0:
+              raise SystemExit("Actual synchronous playback flush location not found")
           checked = """media_status_t resumeFlushStatus = AMediaCodec_flush(eng->codec);
                   if (resumeFlushStatus != AMEDIA_OK) {
                       ++eng->diagResumeFailures;
@@ -2996,7 +2998,7 @@ jobs:
                       return JNI_FALSE;
                   }
                   ++eng->diagResumeSuccess;"""
-          part = part.replace(flush, checked, 1)
+          part = part[:flush_pos] + checked + part[flush_pos + len(flush):]
 
           s = s[:fn] + part + s[end:]
           p.write_text(s)
