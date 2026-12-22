@@ -3047,6 +3047,56 @@ jobs:
           grep -q '++eng->diagResumeFailures' app/src/main/cpp/scrub_engine.cpp
           echo "Playback resume recovery instrumentation validated."
 
+      - name: Inspect patched playback source without changing runtime behavior
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          cpp = Path("app/src/main/cpp/scrub_engine.cpp").read_text()
+          kt = Path("app/src/main/java/com/cupcake/scrubengine/MainActivity.kt").read_text()
+
+          def extract_braced(source, anchor):
+              start = source.find(anchor)
+              if start < 0:
+                  raise SystemExit(f"Source inspection anchor missing: {anchor}")
+              brace = source.find("{", start)
+              if brace < 0:
+                  raise SystemExit(f"Opening brace missing: {anchor}")
+              depth = 0
+              for i in range(brace, len(source)):
+                  if source[i] == "{":
+                      depth += 1
+                  elif source[i] == "}":
+                      depth -= 1
+                      if depth == 0:
+                          return source[start:i+1]
+              raise SystemExit(f"Unbalanced function: {anchor}")
+
+          targets = [
+              ("NATIVE decodeNextFrame", cpp, "    bool decodeNextFrame("),
+              ("NATIVE nativeStepFrame", cpp, "Java_com_cupcake_scrubengine_NativeScrubEngine_nativeStepFrame("),
+              ("KOTLIN runNextPlayFrame", kt, "    private fun runNextPlayFrame()")
+          ]
+          for label, source, anchor in targets:
+              print(f"::group::{label}")
+              print(extract_braced(source, anchor))
+              print("::endgroup::")
+
+          print("::group::LATE and playback timing references")
+          for path, source in [
+              ("scrub_engine.cpp", cpp),
+              ("MainActivity.kt", kt)
+          ]:
+              lines = source.splitlines()
+              for i, line in enumerate(lines):
+                  if any(term in line.lower() for term in ("late", "frameinterval", "frameinterval", "playbackfps")):
+                      lo, hi = max(0, i-3), min(len(lines), i+4)
+                      print(f"--- {path}:{i+1} ---")
+                      for j in range(lo, hi):
+                          print(f"{j+1}: {lines[j]}")
+          print("::endgroup::")
+          PY
+
       - name: Build debug APK
         run: |
           gradle --no-daemon --stacktrace assembleDebug
