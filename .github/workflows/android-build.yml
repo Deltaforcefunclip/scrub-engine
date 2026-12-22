@@ -3181,11 +3181,11 @@ jobs:
           models = root / "CupcakeScrubModels.kt"
           m = models.read_text()
           import re
-          model_match = re.search(r"(?m)^(\\s*val\\s+decoderResumeFirstOutputPtsUs\\s*:\\s*Long\\s*=\\s*-1L)\\s*$", m)
+          model_match = re.search(r"(?m)^(\s*val\s+decoderResumeFirstOutputPtsUs\s*:\s*Long\s*=\s*-1L)\s*$", m)
           if not model_match:
               raise SystemExit("Resume timing model field not found")
           model_anchor = model_match.group(1)
-          model_indent = re.match(r"\\s*", model_anchor).group(0)
+          model_indent = re.match(r"\s*", model_anchor).group(0)
           model_extra = (
               model_anchor + "," + nl +
               model_indent + "val decoderResumeCoalesced: Int = 0," + nl +
