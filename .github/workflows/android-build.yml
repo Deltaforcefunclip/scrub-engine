@@ -2421,14 +2421,11 @@ jobs:
           p = Path("app/src/main/cpp/scrub_engine.cpp")
           s = p.read_text()
 
-          anchor = "int decodedFrames = 0;"
-          if s.count(anchor) != 1:
-              raise SystemExit("Playback decoder count anchor mismatch")
-          s = s.replace(anchor, anchor + "\\n    int decodeAttempts = 0;", 1)
           loop = "while (decodedFrames < 4) {"
-          if s.count(loop) != 1:
+          if loop not in s:
               raise SystemExit("Playback decoder loop anchor mismatch")
-          s = s.replace(loop, "while (decodedFrames < 4 && decodeAttempts++ < 12) {", 1)
+          bounded = "int decodeAttempts = 0;\\n              while (decodedFrames < 4 && decodeAttempts++ < 12) {"
+          s = s.replace(loop, bounded, 1)
           p.write_text(s)
           print("Playback decoder retry loop is now bounded to 12 total attempts, even when no output frame arrives.")
           PY
