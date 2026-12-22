@@ -2413,6 +2413,52 @@ jobs:
           grep -q '"operating-rate", 60' app/src/main/cpp/scrub_engine.cpp
           grep -q '"priority", 0' app/src/main/cpp/scrub_engine.cpp
 
+      - name: Bound playback decoder retry loop after resume
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path("app/src/main/cpp/scrub_engine.cpp")
+          s = p.read_text()
+
+          old = """    int decodedFrames = 0;
+              while (decodedFrames < 4) {
+                  int64_t candidatePts = -1;
+                  bool frameEos = false;
+                  bool gotFrame = eng->decodeNextFrame(
+                      env, true, &candidatePts, &frameEos, true, -1, playTargetUs, 4, 0);
+                  if (!gotFrame) {
+                      eos = frameEos;
+                      if (eos) break;
+                      continue;
+                  }
+                  ++decodedFrames;"""
+          new = """    int decodedFrames = 0;
+              int decodeAttempts = 0;
+              // Bound total attempts, not only successful frames. Otherwise a
+              // decoder that temporarily produces no output can spin forever
+              // after resume and block the worker/playhead indefinitely.
+              while (decodedFrames < 4 && decodeAttempts++ < 12) {
+                  int64_t candidatePts = -1;
+                  bool frameEos = false;
+                  bool gotFrame = eng->decodeNextFrame(
+                      env, true, &candidatePts, &frameEos, true, -1, playTargetUs, 4, 0);
+                  if (!gotFrame) {
+                      eos = frameEos;
+                      if (eos) break;
+                      continue;
+                  }
+                  ++decodedFrames;"""
+          if s.count(old) != 1:
+              raise SystemExit("Playback decoder retry-loop anchor mismatch; no source changed")
+          s = s.replace(old, new, 1)
+          p.write_text(s)
+          print("Playback decoder retry loop is now bounded to 12 total attempts, even when no output frame arrives.")
+          PY
+
+          grep -q 'decodeAttempts++ < 12' app/src/main/cpp/scrub_engine.cpp
+          echo "Bounded playback retry loop validated."
+
       - name: Build debug APK
         run: |
           gradle --no-daemon --stacktrace assembleDebug
