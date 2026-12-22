@@ -3054,54 +3054,54 @@ jobs:
           from pathlib import Path
           p = Path("app/src/main/cpp/scrub_engine.cpp")
           s = p.read_text()
-          old = """        if (window && initEglIfNeeded(window)) {
-                    ensureDecoderSurface(env);
-                }
-                AMediaCodec_configure(codec, fmt, decoderWindow, nullptr, 0);
-                AMediaCodec_start(codec);
-                AMediaFormat_delete(fmt);"""
-          new = """        if (!window || !initEglIfNeeded(window) || !ensureDecoderSurface(env) || !decoderWindow) {
-                    LOGE("CLIP_OPEN decoder surface unavailable window=%p decoderWindow=%p", (void*)window, (void*)decoderWindow);
-                    AMediaFormat_delete(fmt);
-                    closeClipOnly();
-                    return false;
-                }
-                media_status_t configureStatus = AMediaCodec_configure(codec, fmt, decoderWindow, nullptr, 0);
-                if (configureStatus != AMEDIA_OK) {
-                    LOGE("CLIP_OPEN codec configure failed status=%d mime=%s size=%dx%d", (int)configureStatus, mime, width, height);
-                    AMediaFormat_delete(fmt);
-                    closeClipOnly();
-                    return false;
-                }
-                media_status_t startStatus = AMediaCodec_start(codec);
-                if (startStatus != AMEDIA_OK) {
-                    LOGE("CLIP_OPEN codec start failed status=%d mime=%s size=%dx%d", (int)startStatus, mime, width, height);
-                    AMediaFormat_delete(fmt);
-                    closeClipOnly();
-                    return false;
-                }
-                LOGI("CLIP_OPEN decoder ready mime=%s size=%dx%d fps=%.2f", mime, width, height, fps);
-                AMediaFormat_delete(fmt);"""
-          if s.count(old) != 1:
-              raise SystemExit("openClip configure/start block mismatch; refusing source edit")
-          s = s.replace(old, new, 1)
-          p.write_text(s)
-          PY
-          python3 - <<'PY'
-          from pathlib import Path
-          s = Path("app/src/main/cpp/scrub_engine.cpp").read_text()
-          required = (
+          markers = (
               "CLIP_OPEN decoder surface unavailable",
               "CLIP_OPEN codec configure failed",
               "CLIP_OPEN codec start failed",
               "CLIP_OPEN decoder ready",
           )
-          missing = [item for item in required if item not in s]
+          if all(marker in s for marker in markers):
+              print("Decoder startup guard already present; no source rewrite needed.")
+          else:
+              old = """        if (window && initEglIfNeeded(window)) {
+                      ensureDecoderSurface(env);
+                  }
+                  AMediaCodec_configure(codec, fmt, decoderWindow, nullptr, 0);
+                  AMediaCodec_start(codec);
+                  AMediaFormat_delete(fmt);"""
+              new = """        if (!window || !initEglIfNeeded(window) || !ensureDecoderSurface(env) || !decoderWindow) {
+                      LOGE("CLIP_OPEN decoder surface unavailable window=%p decoderWindow=%p", (void*)window, (void*)decoderWindow);
+                      AMediaFormat_delete(fmt);
+                      closeClipOnly();
+                      return false;
+                  }
+                  media_status_t configureStatus = AMediaCodec_configure(codec, fmt, decoderWindow, nullptr, 0);
+                  if (configureStatus != AMEDIA_OK) {
+                      LOGE("CLIP_OPEN codec configure failed status=%d mime=%s size=%dx%d", (int)configureStatus, mime, width, height);
+                      AMediaFormat_delete(fmt);
+                      closeClipOnly();
+                      return false;
+                  }
+                  media_status_t startStatus = AMediaCodec_start(codec);
+                  if (startStatus != AMEDIA_OK) {
+                      LOGE("CLIP_OPEN codec start failed status=%d mime=%s size=%dx%d", (int)startStatus, mime, width, height);
+                      AMediaFormat_delete(fmt);
+                      closeClipOnly();
+                      return false;
+                  }
+                  LOGI("CLIP_OPEN decoder ready mime=%s size=%dx%d fps=%.2f", mime, width, height, fps);
+                  AMediaFormat_delete(fmt);"""
+              if s.count(old) != 1:
+                  raise SystemExit(f"openClip configure/start block mismatch; found {s.count(old)} old blocks and {sum(m in s for m in markers)}/4 markers")
+              s = s.replace(old, new, 1)
+              p.write_text(s)
+          s = p.read_text()
+          missing = [marker for marker in markers if marker not in s]
           if missing:
               raise SystemExit("Decoder startup patch validation failed: " + ", ".join(missing))
           print("Decoder surface and codec startup checks validated.")
           PY
- 
+
       - name: Build debug APK
         run: |
           gradle --no-daemon --stacktrace assembleDebug
