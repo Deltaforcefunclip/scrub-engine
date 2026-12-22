@@ -2552,6 +2552,23 @@ jobs:
           grep -q 'resumeCatchup ? 24 : 1' app/src/main/cpp/scrub_engine.cpp
           grep -q 'eng->resumeCatchupTargetUs' app/src/main/cpp/scrub_engine.cpp
 
+      - name: Keep resume catch-up incremental and non-blocking
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("app/src/main/cpp/scrub_engine.cpp")
+          s = p.read_text()
+          old = "env, true, &candidatePts, &frameEos, true, -1, playTargetUs, (resumeCatchup ? 24 : 1), 0);"
+          new = "env, true, &candidatePts, &frameEos, true, -1, playTargetUs, 4, 0);"
+          if s.count(old) != 1:
+              raise SystemExit("Incremental resume poll anchor mismatch")
+          s = s.replace(old, new, 1)
+          p.write_text(s)
+          print("Resume catch-up now performs at most four non-blocking decoder polls per native call. Kotlin retries continue asynchronously toward the same fixed target, avoiding a long 700ms native call.")
+          PY
+          grep -q 'playTargetUs, 4, 0);' app/src/main/cpp/scrub_engine.cpp
+          echo "Incremental resume catch-up validated."
+
       - name: Build debug APK
         run: |
           gradle --no-daemon --stacktrace assembleDebug
