@@ -2421,17 +2421,14 @@ jobs:
           p = Path("app/src/main/cpp/scrub_engine.cpp")
           s = p.read_text()
 
-          import re
-          pattern = r"(?m)^(\\s*)int decodedFrames = 0;\\n\\1while \\(decodedFrames < 4\\) \\{"
-          def bound(m):
-              indent = m.group(1)
-              return (indent + "int decodedFrames = 0;\\n" +
-                      indent + "int decodeAttempts = 0;\\n" +
-                      indent + "// Bound total attempts, not only successful frames.\\n" +
-                      indent + "while (decodedFrames < 4 && decodeAttempts++ < 12) {")
-          s, count = re.subn(pattern, bound, s, count=1)
-          if count != 1:
-              raise SystemExit("Playback decoder loop anchor mismatch; no source changed")
+          anchor = "int decodedFrames = 0;"
+          if s.count(anchor) != 1:
+              raise SystemExit("Playback decoder count anchor mismatch")
+          s = s.replace(anchor, anchor + "\\n    int decodeAttempts = 0;", 1)
+          loop = "while (decodedFrames < 4) {"
+          if s.count(loop) != 1:
+              raise SystemExit("Playback decoder loop anchor mismatch")
+          s = s.replace(loop, "while (decodedFrames < 4 && decodeAttempts++ < 12) {", 1)
           p.write_text(s)
           print("Playback decoder retry loop is now bounded to 12 total attempts, even when no output frame arrives.")
           PY
