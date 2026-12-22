@@ -3206,12 +3206,14 @@ jobs:
           c = c.replace(field, field +
               "    int64_t diagResumeSeekCostUs = -1;\n" +
               "    int64_t diagResumeFlushCostUs = -1;\n" +
-              "    int64_t diagResumeRecoveryCostUs = -1;\n", 1)
+              "    int64_t diagResumeRecoveryCostUs = -1;\n" +
+              "    int64_t diagResumeFirstOutputCostUs = -1;\n" +
+              "    int64_t diagResumeStartWallUs = -1;\n", 1)
 
           target = "        const int64_t resumeTarget = std::max<int64_t>(0, eng->lastPtsUs + eng->frameDeltaUs);"
           if c.count(target) != 1:
               raise SystemExit("Resume recovery start anchor mismatch")
-          c = c.replace(target, target + "\n        const int64_t resumeRecoveryStartUs = nowUs();", 1)
+          c = c.replace(target, target + "\n        const int64_t resumeRecoveryStartUs = nowUs();\n        eng->diagResumeStartWallUs = nowUs();\n        eng->diagResumeFirstOutputCostUs = -1;", 1)
 
           seek_cost = "        const int64_t resumeSeekCostUs = nowUs() - resumeSeekStartUs;"
           flush_cost = "        const int64_t resumeFlushCostUs = nowUs() - resumeFlushStartUs;"
@@ -3233,14 +3235,15 @@ jobs:
           part = c[fn:end]
           if part.count("jlong stats[31] =") != 1:
               raise SystemExit("Native resume stats array size mismatch")
-          part = part.replace("jlong stats[31] =", "jlong stats[34] =", 1)
+          part = part.replace("jlong stats[31] =", "jlong stats[35] =", 1)
           import re
           export_pattern = r"stats\[30\]\s*=\s*eng->diagResumeFirstOutputPtsUs;\s*env->SetLongArrayRegion\(outStats,\s*0,\s*31,\s*stats\);"
           export_replacement = """stats[30] = eng->diagResumeFirstOutputPtsUs;
               stats[31] = eng->diagResumeSeekCostUs;
               stats[32] = eng->diagResumeFlushCostUs;
               stats[33] = eng->diagResumeRecoveryCostUs;
-              env->SetLongArrayRegion(outStats, 0, 34, stats);"""
+              stats[34] = eng->diagResumeFirstOutputCostUs;
+              env->SetLongArrayRegion(outStats, 0, 35, stats);"""
           part, export_count = re.subn(export_pattern, export_replacement, part, count=1)
           if export_count != 1:
               raise SystemExit("Native resume stats export anchor mismatch")
@@ -3256,22 +3259,24 @@ jobs:
           m = m.replace(anchor, anchor + """,
               val decoderResumeSeekCostUs: Long = -1L,
               val decoderResumeFlushCostUs: Long = -1L,
-              val decoderResumeRecoveryCostUs: Long = -1L""", 1)
+              val decoderResumeRecoveryCostUs: Long = -1L,
+              val decoderResumeFirstOutputCostUs: Long = -1L""", 1)
           models.write_text(m)
 
           native = root / "NativeScrubEngine.kt"
           n = native.read_text()
           if n.count("private val stepStatsBuffer = LongArray(31)") != 1:
               raise SystemExit("Resume stats buffer size mismatch")
-          n = n.replace("private val stepStatsBuffer = LongArray(31)",
-                        "private val stepStatsBuffer = LongArray(34)", 1)
+          n = n.replace("private val stepStatsBuffer = LongArray(34)",
+                        "private val stepStatsBuffer = LongArray(35)", 1)
           map_anchor = "decoderResumeFirstOutputPtsUs = stepStatsBuffer[30]"
           if n.count(map_anchor) != 1:
               raise SystemExit("Resume Kotlin timing mapping anchor mismatch")
           n = n.replace(map_anchor, map_anchor + """,
                           decoderResumeSeekCostUs = stepStatsBuffer[31],
                           decoderResumeFlushCostUs = stepStatsBuffer[32],
-                          decoderResumeRecoveryCostUs = stepStatsBuffer[33]""", 1)
+                          decoderResumeRecoveryCostUs = stepStatsBuffer[33],
+                          decoderResumeFirstOutputCostUs = stepStatsBuffer[34]""", 1)
           native.write_text(n)
 
           main = root / "MainActivity.kt"
@@ -3282,21 +3287,23 @@ jobs:
           a = a.replace(event_anchor, event_anchor + """,
                           val decoderResumeSeekCostUs: Long,
                           val decoderResumeFlushCostUs: Long,
-                          val decoderResumeRecoveryCostUs: Long""", 1)
+                          val decoderResumeRecoveryCostUs: Long,
+                          val decoderResumeFirstOutputCostUs: Long""", 1)
 
           sig = "decoderResumeTargetUs: Long, decoderResumeFirstOutputPtsUs: Long"
           if a.count(sig) != 1:
               raise SystemExit("Resume record signature timing anchor mismatch")
           a = a.replace(sig, sig + """,
                       decoderResumeSeekCostUs: Long, decoderResumeFlushCostUs: Long,
-                      decoderResumeRecoveryCostUs: Long""", 1)
+                      decoderResumeRecoveryCostUs: Long,
+                      decoderResumeFirstOutputCostUs: Long""", 1)
 
           construct = "decoderResumeFailures, decoderResumeTargetUs, decoderResumeFirstOutputPtsUs"
           if a.count(construct) != 1:
               raise SystemExit("Resume event constructor timing anchor mismatch")
           a = a.replace(construct, construct + """,
                               decoderResumeSeekCostUs, decoderResumeFlushCostUs,
-                              decoderResumeRecoveryCostUs""", 1)
+                              decoderResumeRecoveryCostUs, decoderResumeFirstOutputCostUs""", 1)
 
           call = "decoderResumeFirstOutputPtsUs = res.decoderResumeFirstOutputPtsUs"
           if a.count(call) != 1:
@@ -3304,7 +3311,8 @@ jobs:
           a = a.replace(call, call + """,
                       decoderResumeSeekCostUs = res.decoderResumeSeekCostUs,
                       decoderResumeFlushCostUs = res.decoderResumeFlushCostUs,
-                      decoderResumeRecoveryCostUs = res.decoderResumeRecoveryCostUs""", 1)
+                      decoderResumeRecoveryCostUs = res.decoderResumeRecoveryCostUs,
+                      decoderResumeFirstOutputCostUs = res.decoderResumeFirstOutputCostUs""", 1)
 
           report = 'sb.appendLine("  Resume PTS: target='
           idx = a.find(report)
