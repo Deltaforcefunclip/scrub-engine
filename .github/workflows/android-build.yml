@@ -2413,25 +2413,23 @@ jobs:
           grep -q '"operating-rate", 60' app/src/main/cpp/scrub_engine.cpp
           grep -q '"priority", 0' app/src/main/cpp/scrub_engine.cpp
 
-      - name: Bound playback decoder retry loop after resume
+      - name: Extend bounded decoder warm-up window after resume
         run: |
           python3 - <<'PY'
           from pathlib import Path
 
-          p = Path("app/src/main/cpp/scrub_engine.cpp")
+          p = Path("app/src/main/java/com/cupcake/scrubengine/MainActivity.kt")
           s = p.read_text()
-
-          loop = "while (decodedFrames < 4) {"
-          if loop not in s:
-              raise SystemExit("Playback decoder loop anchor mismatch")
-          bounded = "int decodeAttempts = 0;\\n              while (decodedFrames < 4 && decodeAttempts++ < 12) {"
-          s = s.replace(loop, bounded, 1)
+          old = "if (playbackPendingRetries <= 60)"
+          new = "if (playbackPendingRetries <= 750)"
+          if s.count(old) != 1:
+              raise SystemExit("Playback resume retry-window anchor mismatch")
+          s = s.replace(old, new, 1)
           p.write_text(s)
-          print("Playback decoder retry loop is now bounded to 12 total attempts, even when no output frame arrives.")
+          print("Extended transient decoder warm-up retries from 60 to 750 ticks (up to about 3 seconds) so resume is not stopped before MediaCodec recovers.")
           PY
 
-          grep -q 'decodeAttempts++ < 12' app/src/main/cpp/scrub_engine.cpp
-          echo "Bounded playback retry loop validated."
+          grep -q 'playbackPendingRetries <= 750' app/src/main/java/com/cupcake/scrubengine/MainActivity.kt
 
       - name: Build debug APK
         run: |
