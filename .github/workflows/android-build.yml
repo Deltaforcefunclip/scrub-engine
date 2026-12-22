@@ -3076,10 +3076,8 @@ jobs:
               raise SystemExit("Resume diagnostic fields anchor mismatch")
           s = s.replace(old_fields, new_fields, 1)
 
-          request_old = (
-              "                  eng->diagResumeRequests++;" + nl +
-              "                  eng->decoderFlushPending.store(true, std::memory_order_release);"
-          )
+          import re
+          request_pattern = r"(?m)^(\s*)eng->diagResumeRequests\+\+;\s*\n\s*eng->decoderFlushPending\.store\(true, std::memory_order_release\);"
           request_new = (
               "                  eng->diagResumeRequests.fetch_add(1, std::memory_order_relaxed);" + nl +
               "                  if (eng->decoderFlushPending.exchange(true, std::memory_order_acq_rel)) {" + nl +
@@ -3087,9 +3085,9 @@ jobs:
               "                  }" + nl +
               "                  eng->diagResumeRequestWallUs.store(nowUs(), std::memory_order_release);"
           )
-          if s.count(request_old) != 1:
-              raise SystemExit("Resume request/coalescing anchor mismatch")
-          s = s.replace(request_old, request_new, 1)
+          s, request_count = re.subn(request_pattern, lambda m: request_new, s, count=1)
+          if request_count != 1:
+              raise SystemExit("Resume request/coalescing statement pattern mismatch")
 
           fn = s.index("Java_com_cupcake_scrubengine_NativeScrubEngine_nativeStepFrame(")
           end = s.find(nl + "JNIEXPORT ", fn + 1)
