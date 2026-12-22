@@ -2756,6 +2756,24 @@ jobs:
           grep -q 'AMediaCodec_dequeueOutputBuffer(codec, &readyInfo, 0)' app/src/main/cpp/scrub_engine.cpp
           echo "Playback-only output pre-drain validated."
       
+      - name: Make PLAY_FRAME decoder output polling fully non-blocking
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path("app/src/main/cpp/scrub_engine.cpp")
+          s = p.read_text()
+          old = "AMediaCodec_dequeueOutputBuffer(codec, &info, 1000);"
+          new = "AMediaCodec_dequeueOutputBuffer(codec, &info, inputWaitUs == 0 ? 0 : 1000);"
+          if s.count(old) != 1:
+              raise SystemExit(f"Playback output wait anchor mismatch: {s.count(old)}")
+          s = s.replace(old, new, 1)
+          p.write_text(s)
+          print("PLAY_FRAME (inputWaitUs=0) no longer blocks inside output dequeue; other decode paths retain their bounded wait.")
+          PY
+          grep -q 'inputWaitUs == 0 ? 0 : 1000' app/src/main/cpp/scrub_engine.cpp
+          echo "Non-blocking playback output dequeue validated."
+
       - name: Build debug APK
         run: |
           gradle --no-daemon --stacktrace assembleDebug
