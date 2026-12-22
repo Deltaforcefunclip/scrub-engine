@@ -3155,7 +3155,7 @@ jobs:
           if export_count != 1:
               raise SystemExit("Resume request stats export statement not found")
           import re
-          export_match = re.search(r"(?m)^(\\s*stats\\[(\\d+)\\]\\s*=\\s*eng->diagResumeFirstOutputPtsUs\\s*;)", s)
+          export_match = re.search(r"(?m)^(\s*stats\[(\d+)\]\s*=\s*eng->diagResumeFirstOutputPtsUs\s*;)", s)
           if not export_match:
               raise SystemExit("Resume first-output stats export not found")
           export_anchor = export_match.group(1)
