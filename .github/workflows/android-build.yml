@@ -2614,12 +2614,12 @@ jobs:
           }
           LOGI("VIDEO_CADENCE declared=%.2ffps measured=%.2ffps delta=%lldus samples=%zu",
                declaredFps, fps, (long long)frameDeltaUs, sampleIntervalsUs.size());"""
-          cadence_pattern = r"(?m)^([ \t]*)float fr = 0\\.0f;\\n.*?^\\1frameDeltaUs = \\(int64_t\\)std::llround\\(1000000\\.0 / fps\\);$"
+          cadence_pattern = r"(?m)^([ \t]*)float fr = 0\.0f;\n.*?^\1frameDeltaUs = \(int64_t\)std::llround\(1000000\.0 / fps\);$"
           cadence_match = re.search(cadence_pattern, s, re.S)
           if cadence_match is None:
               raise SystemExit("Could not locate decoder frame-rate metadata block")
           indent = cadence_match.group(1)
-          cadence_code = "\\n".join(indent + line if line else "" for line in fps_new.split("\\n"))
+          cadence_code = "\n".join(indent + line if line else "" for line in fps_new.split("\n"))
           s = s[:cadence_match.start()] + cadence_code + s[cadence_match.end():]
 
           egl_anchor = "        if (!eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) return false;\n"
