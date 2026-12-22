@@ -2690,10 +2690,14 @@ jobs:
           p = Path("app/src/main/cpp/scrub_engine.cpp")
           s = p.read_text()
           fn = s.index("    bool decodeNextFrame(")
-          anchor = "              if (!codec || !extractor) return false;\n"
-          pos = s.find(anchor, fn)
-          if pos < 0:
+          token = "if (!codec || !extractor) return false;"
+          token_pos = s.find(token, fn)
+          if token_pos < 0:
               raise SystemExit("Playback decoder pre-drain insertion anchor mismatch")
+          line_end = s.find("\n", token_pos)
+          if line_end < 0:
+              raise SystemExit("Playback decoder guard line is malformed")
+          insert_pos = line_end + 1
           if s.find("playback pre-drain", fn) >= 0:
               raise SystemExit("Playback pre-drain patch already present")
 
@@ -2744,7 +2748,7 @@ jobs:
               }
               // playback pre-drain complete; normal decoder polling follows.
           """
-          s = s[:pos] + s[pos:].replace(anchor, anchor + pre_drain, 1)
+          s = s[:insert_pos] + pre_drain + s[insert_pos:]
           p.write_text(s)
           print("PLAY_FRAME now drains an already-ready codec output before queueing another compressed input. Manual step and reverse paths remain unchanged.")
           PY
