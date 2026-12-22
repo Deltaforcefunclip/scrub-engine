@@ -3242,7 +3242,7 @@ jobs:
               raise SystemExit("Native resume stats array size mismatch")
           part = part.replace("jlong stats[31] =", "jlong stats[34] =", 1)
           import re
-          export_pattern = r"stats\\[30\\]\\s*=\\s*eng->diagResumeFirstOutputPtsUs;\\s*env->SetLongArrayRegion\\(outStats,\\s*0,\\s*31,\\s*stats\\);"
+          export_pattern = r"stats\[30\]\s*=\s*eng->diagResumeFirstOutputPtsUs;\s*env->SetLongArrayRegion\(outStats,\s*0,\s*31,\s*stats\);"
           export_replacement = """stats[30] = eng->diagResumeFirstOutputPtsUs;
               stats[31] = eng->diagResumeSeekCostUs;
               stats[32] = eng->diagResumeFlushCostUs;
