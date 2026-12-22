@@ -497,8 +497,7 @@ jobs:
           method_start = ns.index("    override fun stepFrameInClip(")
           method_end = ns.find("\n    override fun closeClip()", method_start)
           if method_end < 0:
-              raise SystemExit("Could not isolate stepFrameInClip for instrumentation")          method = ns[method_start:method_end]
-          old_start = "        val appContext = context.applicationContext\n        worker.execute {\n"
+              raise SystemExit("Could not isolate stepFrameInClip for instrumentation")          method = ns[method_start:method_end]          old_start = "        val appContext = context.applicationContext\n        worker.execute {\n"
           new_start = "        val appContext = context.applicationContext\n        val requestNs = System.nanoTime()\n        worker.execute {\n            val workerStartNs = System.nanoTime()\n"
           if method.count(old_start) != 1:
               raise SystemExit("Worker queue timing anchor mismatch")
@@ -998,7 +997,6 @@ jobs:
               s
           )          if resume_count < 1:
               raise SystemExit("No isPlaying=true transition found for resume instrumentation")
-
           # The first valid decoded source timestamp after resume marks the
           # first frame returned to the UI, without extra decoder/cache calls.
           start = s.index("    private fun runNextPlayFrame()")
@@ -1497,8 +1495,7 @@ jobs:
           PY
       - name: Render first frame on initial scrub after source switch
         run: |
-          python3 - <<'PY'
-          from pathlib import Path
+          python3 - <<'PY'          from pathlib import Path
           p = Path("app/src/main/java/com/cupcake/scrubengine/NativeScrubEngine.kt")
           s = p.read_text()
           start = s.index("    private fun drainScrubQueue()")
@@ -1997,8 +1994,7 @@ jobs:
           n = n.replace(cancel_anchor, """    fun cancelInFlightFrame() {                    cancelPendingScrub()
                 }
 
-          """ + cancel_anchor, 1)
-          native.write_text(n)
+          """ + cancel_anchor, 1)          native.write_text(n)
 
           main = Path("app/src/main/java/com/cupcake/scrubengine/MainActivity.kt")
           a = main.read_text()
@@ -2497,8 +2493,7 @@ jobs:
                       "                  eng->resumeCatchupTargetUs = resumeTarget;")
           s = re.sub(reset_pattern, add_resume_target, s, count=1)
 
-          clock_pattern = (
-              r"(?s)([ \t]*)const int64_t tickUs = nowUs\(\);\s*"
+          clock_pattern = (              r"(?s)([ \t]*)const int64_t tickUs = nowUs\(\);\s*"
               r"if \(eng->lastPlayWallUs <= 0\) eng->lastPlayWallUs = tickUs;\s*"
               r"const int64_t elapsedUs = std::max<int64_t>\(\s*"
               r"eng->frameDeltaUs,\s*tickUs - eng->lastPlayWallUs\);\s*"
@@ -2574,61 +2569,60 @@ jobs:
           s = p.read_text()
 
           if "#include <algorithm>" not in s:
-              s = s.replace("#include <atomic>\\n", "#include <algorithm>\\n#include <atomic>\\n", 1)
+              s = s.replace("#include <atomic>\n", "#include <algorithm>\n#include <atomic>\n", 1)
 
           fps_old = """        float fr = 0.0f;
-                  if (!AMediaFormat_getFloat(fmt, AMEDIAFORMAT_KEY_FRAME_RATE, &fr)) {
-                      int32_t fri = 0;
-                      if (AMediaFormat_getInt32(fmt, AMEDIAFORMAT_KEY_FRAME_RATE, &fri)) fr = (float)fri;
-                  }
-                  fps = (fr >= 1.0f && fr <= 240.0f) ? fr : 30.0f;
-                  frameDeltaUs = (int64_t)std::llround(1000000.0 / fps);"""
-          fps_new = """        // Container frame-rate metadata is often rounded or stale (for example
-                  // it may report 30 for a 60fps stream). Measure presentation timestamps
-                  // from the selected video track and use their median interval.
-                  float declaredFps = 0.0f;
-                  if (!AMediaFormat_getFloat(fmt, AMEDIAFORMAT_KEY_FRAME_RATE, &declaredFps)) {
-                      int32_t declaredIntFps = 0;
-                      if (AMediaFormat_getInt32(fmt, AMEDIAFORMAT_KEY_FRAME_RATE, &declaredIntFps)) {
-                          declaredFps = (float)declaredIntFps;
-                      }
-                  }
-                  fps = (declaredFps >= 1.0f && declaredFps <= 240.0f) ? declaredFps : 30.0f;
-                  frameDeltaUs = (int64_t)std::llround(1000000.0 / fps);
+        if (!AMediaFormat_getFloat(fmt, AMEDIAFORMAT_KEY_FRAME_RATE, &fr)) {
+            int32_t fri = 0;
+            if (AMediaFormat_getInt32(fmt, AMEDIAFORMAT_KEY_FRAME_RATE, &fri)) fr = (float)fri;
+        }
+        fps = (fr >= 1.0f && fr <= 240.0f) ? fr : 30.0f;
+        frameDeltaUs = (int64_t)std::llround(1000000.0 / fps);"""
+          fps_new = """        // Container frame-rate metadata can be rounded or stale.
+        // Estimate cadence from the selected video track's presentation timestamps.
+        float declaredFps = 0.0f;
+        if (!AMediaFormat_getFloat(fmt, AMEDIAFORMAT_KEY_FRAME_RATE, &declaredFps)) {
+            int32_t declaredIntFps = 0;
+            if (AMediaFormat_getInt32(fmt, AMEDIAFORMAT_KEY_FRAME_RATE, &declaredIntFps)) {
+                declaredFps = (float)declaredIntFps;
+            }
+        }
+        fps = (declaredFps >= 1.0f && declaredFps <= 240.0f) ? declaredFps : 30.0f;
+        frameDeltaUs = (int64_t)std::llround(1000000.0 / fps);
 
-                  std::vector<int64_t> sampleIntervalsUs;
-                  int64_t previousSamplePtsUs = -1;
-                  for (int sampleIndex = 0; sampleIndex < 24; ++sampleIndex) {
-                      const int64_t samplePtsUs = AMediaExtractor_getSampleTime(extractor);
-                      if (samplePtsUs < 0) break;
-                      if (previousSamplePtsUs >= 0 && samplePtsUs > previousSamplePtsUs) {
-                          const int64_t intervalUs = samplePtsUs - previousSamplePtsUs;
-                          if (intervalUs >= 5000 && intervalUs <= 100000) {
-                              sampleIntervalsUs.push_back(intervalUs);
-                          }
-                      }
-                      previousSamplePtsUs = samplePtsUs;
-                      if (!AMediaExtractor_advance(extractor)) break;
-                  }
-                  AMediaExtractor_seekTo(extractor, 0, AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC);
-                  if (sampleIntervalsUs.size() >= 5) {
-                      std::sort(sampleIntervalsUs.begin(), sampleIntervalsUs.end());
-                      const int64_t measuredDeltaUs = sampleIntervalsUs[sampleIntervalsUs.size() / 2];
-                      if (measuredDeltaUs >= 5000 && measuredDeltaUs <= 100000) {
-                          frameDeltaUs = measuredDeltaUs;
-                          fps = 1000000.0f / (float)measuredDeltaUs;
-                      }
-                  }
-                  LOGI("VIDEO_CADENCE declared=%.2ffps measured=%.2ffps delta=%lldus samples=%zu",
-                       declaredFps, fps, (long long)frameDeltaUs, sampleIntervalsUs.size());"""
+        std::vector<int64_t> sampleIntervalsUs;
+        int64_t previousSamplePtsUs = -1;
+        for (int sampleIndex = 0; sampleIndex < 24; ++sampleIndex) {
+            const int64_t samplePtsUs = AMediaExtractor_getSampleTime(extractor);
+            if (samplePtsUs < 0) break;
+            if (previousSamplePtsUs >= 0 && samplePtsUs > previousSamplePtsUs) {
+                const int64_t intervalUs = samplePtsUs - previousSamplePtsUs;
+                if (intervalUs >= 5000 && intervalUs <= 100000) {
+                    sampleIntervalsUs.push_back(intervalUs);
+                }
+            }
+            previousSamplePtsUs = samplePtsUs;
+            if (!AMediaExtractor_advance(extractor)) break;
+        }
+        AMediaExtractor_seekTo(extractor, 0, AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC);
+        if (sampleIntervalsUs.size() >= 5) {
+            std::sort(sampleIntervalsUs.begin(), sampleIntervalsUs.end());
+            const int64_t measuredDeltaUs = sampleIntervalsUs[sampleIntervalsUs.size() / 2];
+            if (measuredDeltaUs >= 5000 && measuredDeltaUs <= 100000) {
+                frameDeltaUs = measuredDeltaUs;
+                fps = 1000000.0f / (float)measuredDeltaUs;
+            }
+        }
+        LOGI("VIDEO_CADENCE declared=%.2ffps measured=%.2ffps delta=%lldus samples=%zu",
+             declaredFps, fps, (long long)frameDeltaUs, sampleIntervalsUs.size());"""
           if s.count(fps_old) != 1:
               raise SystemExit("Frame-rate metadata block mismatch")
           s = s.replace(fps_old, fps_new, 1)
 
-          egl_anchor = "        if (!eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) return false;\\n"
+          egl_anchor = "        if (!eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) return false;\n"
           if s.count(egl_anchor) != 1:
               raise SystemExit("EGL make-current anchor mismatch")
-          s = s.replace(egl_anchor, egl_anchor + "        eglSwapInterval(eglDisplay, 0);\\n", 1)
+          s = s.replace(egl_anchor, egl_anchor + "        eglSwapInterval(eglDisplay, 0);\n", 1)
 
           # Match decoder operating-rate hints to the measured stream cadence.
           initial_hint = 'AMediaFormat_setInt32(fmt, "operating-rate", 60);'
