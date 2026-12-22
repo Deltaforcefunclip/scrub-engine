@@ -2431,6 +2431,41 @@ jobs:
 
           grep -q 'playbackPendingRetries <= 90' app/src/main/java/com/cupcake/scrubengine/MainActivity.kt
 
+      - name: Run playback as adaptive automatic forward-step
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          main = Path("app/src/main/java/com/cupcake/scrubengine/MainActivity.kt")
+          a = main.read_text()
+          start = a.index("    private fun runNextPlayFrame()")
+          end = a.find("\\n    private fun ", start + 1)
+          if end < 0:
+              raise SystemExit("Could not isolate runNextPlayFrame")
+          method = a[start:end]
+          old = "            direction = 2,"
+          if method.count(old) != 1:
+              raise SystemExit("PLAY_FRAME fast-mode direction anchor mismatch")
+          method = method.replace(old, "            direction = 1,", 1)
+          a = a[:start] + method + a[end:]
+          main.write_text(a)
+
+          cpp = Path("app/src/main/cpp/scrub_engine.cpp")
+          c = cpp.read_text()
+          old = "if (fastPlay && eng->decoderFlushPending.exchange(false, std::memory_order_acq_rel)) {"
+          new = "if (dir > 0 && eng->decoderFlushPending.exchange(false, std::memory_order_acq_rel)) {"
+          if c.count(old) != 1:
+              raise SystemExit("Forward-step resume recovery anchor mismatch")
+          c = c.replace(old, new, 1)
+          cpp.write_text(c)
+          print("PLAY_FRAME now repeats the normal single-frame forward step; pause recovery remains active for forward playback.")
+          PY
+
+          echo "Validate adaptive automatic forward-step playback:"
+          grep -q 'direction = 1,' app/src/main/java/com/cupcake/scrubengine/MainActivity.kt
+          grep -q 'if (dir > 0 && eng->decoderFlushPending.exchange' app/src/main/cpp/scrub_engine.cpp
+          echo "Adaptive automatic forward-step playback validated."
+
       - name: Build debug APK
         run: |
           gradle --no-daemon --stacktrace assembleDebug
