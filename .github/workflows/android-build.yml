@@ -2682,6 +2682,76 @@ jobs:
           ! grep -q 'AMediaCodec_createDecoderByType(resumeMime)' app/src/main/cpp/scrub_engine.cpp
           grep -q 'eng->resumeCatchupTargetUs = resumeTarget' app/src/main/cpp/scrub_engine.cpp
 
+      - name: Drain ready playback output before feeding another input sample
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path("app/src/main/cpp/scrub_engine.cpp")
+          s = p.read_text()
+          fn = s.index("    bool decodeNextFrame(")
+          anchor = "              if (!codec || !extractor) return false;\n"
+          pos = s.find(anchor, fn)
+          if pos < 0:
+              raise SystemExit("Playback decoder pre-drain insertion anchor mismatch")
+          if s.find("playback pre-drain", fn) >= 0:
+              raise SystemExit("Playback pre-drain patch already present")
+
+          pre_drain = """              // PLAY_FRAME is an asynchronous automatic forward-step. First take
+              // any output that the codec has already produced; queueing more input
+              // while output is waiting can stall AMediaCodec_queueInputBuffer().
+              // Restrict this optimization to short, non-blocking playback ticks so
+              // manual forward/reverse stepping keeps its existing decode order.
+              if (maxPolls <= 4 && inputWaitUs == 0) {
+                  AMediaCodecBufferInfo readyInfo;
+                  const int64_t readyWaitStartUs = nowUs();
+                  ssize_t readyOutIdx = AMediaCodec_dequeueOutputBuffer(codec, &readyInfo, 0);
+                  diagOutputWaitUs += nowUs() - readyWaitStartUs;
+                  if (readyOutIdx == AMEDIACODEC_INFO_TRY_AGAIN_LATER) {
+                      ++diagOutputTimeouts;
+                  } else if (readyOutIdx >= 0) {
+                      if (readyInfo.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM) {
+                          outputEos = true;
+                          *outEos = true;
+                      }
+                      bool readyRender = readyInfo.size > 0 &&
+                          (presentAtOrAfterUs < 0 ||
+                           readyInfo.presentationTimeUs + frameDeltaUs / 2 >= presentAtOrAfterUs);
+                      const int64_t readyReleaseStartUs = nowUs();
+                      AMediaCodec_releaseOutputBuffer(codec, readyOutIdx, readyRender);
+                      diagReleaseUs += nowUs() - readyReleaseStartUs;
+                      if (readyRender) {
+                          *outPtsUs = readyInfo.presentationTimeUs;
+                          lastPtsUs = readyInfo.presentationTimeUs;
+                          if (present) {
+                              const int64_t readyRenderStartUs = nowUs();
+                              renderOesToScreen(env);
+                              diagRenderUs += nowUs() - readyRenderStartUs;
+                          } else {
+                              env->CallVoidMethod(surfaceTextureObj, midUpdateTexImage);
+                              updateSurfaceTextureMatrix(env);
+                          }
+                          if (!skipCacheCopy &&
+                              (cacheFromUs < 0 || readyInfo.presentationTimeUs >= cacheFromUs)) {
+                              const int64_t readyCacheStartUs = nowUs();
+                              storeCurrentOesInCache(readyInfo.presentationTimeUs);
+                              diagCacheCopyUs += nowUs() - readyCacheStartUs;
+                          }
+                          return true;
+                      }
+                      if (outputEos) return false;
+                  }
+              }
+              // playback pre-drain complete; normal decoder polling follows.
+          """
+          s = s[:pos] + s[pos:].replace(anchor, anchor + pre_drain, 1)
+          p.write_text(s)
+          print("PLAY_FRAME now drains an already-ready codec output before queueing another compressed input. Manual step and reverse paths remain unchanged.")
+          PY
+          grep -q 'playback pre-drain complete' app/src/main/cpp/scrub_engine.cpp
+          grep -q 'AMediaCodec_dequeueOutputBuffer(codec, &readyInfo, 0)' app/src/main/cpp/scrub_engine.cpp
+          echo "Playback-only output pre-drain validated."
+      
       - name: Build debug APK
         run: |
           gradle --no-daemon --stacktrace assembleDebug
