@@ -3126,6 +3126,32 @@ jobs:
               print("::endgroup::")
           PY
 
+      - name: Pace PLAY_FRAME at a stable 30 FPS target
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path("app/src/main/java/com/cupcake/scrubengine/MainActivity.kt")
+          s = p.read_text()
+          old_late = "val late = wallElapsed > (activePl.clip.frameDeltaMs + 10L)"
+          new_late = "val late = wallElapsed > (maxOf(33L, activePl.clip.frameDeltaMs) + 10L)"
+          if s.count(old_late) != 1:
+              raise SystemExit(f"PLAY_FRAME late threshold anchor mismatch: {s.count(old_late)}")
+          s = s.replace(old_late, new_late, 1)
+
+          old_delta = "val targetDelta = activePl.clip.frameDeltaMs"
+          new_delta = "val targetDelta = maxOf(33L, activePl.clip.frameDeltaMs)"
+          if s.count(old_delta) != 1:
+              raise SystemExit(f"PLAY_FRAME target interval anchor mismatch: {s.count(old_delta)}")
+          s = s.replace(old_delta, new_delta, 1)
+
+          p.write_text(s)
+          print("PLAY_FRAME now uses a minimum 33ms presentation interval (30 FPS cap); source cadence and decoder timestamps remain unchanged.")
+          PY
+          grep -q 'val targetDelta = maxOf(33L, activePl.clip.frameDeltaMs)' app/src/main/java/com/cupcake/scrubengine/MainActivity.kt
+          grep -q 'val late = wallElapsed > (maxOf(33L, activePl.clip.frameDeltaMs) + 10L)' app/src/main/java/com/cupcake/scrubengine/MainActivity.kt
+          echo "30 FPS playback pacing and matching late threshold validated."
+
       - name: Build debug APK
         run: |
           gradle --no-daemon --stacktrace assembleDebug
