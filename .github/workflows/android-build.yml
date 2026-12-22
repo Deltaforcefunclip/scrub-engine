@@ -3268,7 +3268,7 @@ jobs:
           n = native.read_text()
           if n.count("private val stepStatsBuffer = LongArray(31)") != 1:
               raise SystemExit("Resume stats buffer size mismatch")
-          n = n.replace("private val stepStatsBuffer = LongArray(34)",
+          n = n.replace("private val stepStatsBuffer = LongArray(31)",
                         "private val stepStatsBuffer = LongArray(35)", 1)
           map_anchor = "decoderResumeFirstOutputPtsUs = stepStatsBuffer[30]"
           if n.count(map_anchor) != 1:
