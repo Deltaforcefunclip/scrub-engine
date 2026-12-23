@@ -1190,7 +1190,7 @@ class MainActivity : AppCompatActivity() {
 
         val activePl = pl
         playbackRequestInFlight = true
-        if (!isRetry) diagnostics.recordPlayRequest(System.nanoTime())
+        diagnostics.recordPlayRequest(System.nanoTime())
 
         playbackAudio.play(activePl.clip.sourceKey, activePl.clip.uri, fallbackSourceMs)
         val stepStartWall = SystemClock.elapsedRealtime()
