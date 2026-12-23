@@ -1,0 +1,1039 @@
+#include <jni.h>
+#include <android/log.h>
+#include <android/native_window.h>
+#include <android/native_window_jni.h>
+#include <media/NdkMediaCodec.h>
+#include <media/NdkMediaExtractor.h>
+#include <media/NdkMediaFormat.h>
+#include <EGL/egl.h>
+#include <GLES2/gl2.h>
+#include <GLES2/gl2ext.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <deque>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#define LOG_TAG "CupcakeScrubEngine"
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+
+namespace {
+
+inline int64_t nowUs() {
+    using namespace std::chrono;
+    return duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count();
+}
+
+enum ScrubMode {
+    MODE_FAST_SWIPE = 0,
+    MODE_NORMAL_DRAG = 1,
+    MODE_SLOW_DRAG = 2,
+    MODE_SETTLE_EXACT = 3
+};
+
+struct CachedFrame {
+    int64_t ptsUs = -1;
+    GLuint texId = 0;
+    int width = 0;
+    int height = 0;
+};
+
+static const char* kVertShader = R"(
+attribute vec2 aPos;
+attribute vec2 aTex;
+varying vec2 vTex;
+void main() {
+    gl_Position = vec4(aPos, 0.0, 1.0);
+    vTex = aTex;
+}
+)";
+
+static const char* kFragOes = R"(
+#extension GL_OES_EGL_image_external : require
+precision mediump float;
+varying vec2 vTex;
+uniform samplerExternalOES uTex;
+uniform mat4 uTexMatrix;
+void main() {
+    vec2 sampleCoord = (uTexMatrix * vec4(vTex, 0.0, 1.0)).xy;
+    gl_FragColor = texture2D(uTex, sampleCoord);
+}
+)";
+
+static const char* kFrag2d = R"(
+precision mediump float;
+varying vec2 vTex;
+uniform sampler2D uTex;
+void main() {
+    gl_FragColor = texture2D(uTex, vTex);
+}
+)";
+
+static GLuint compileShader(GLenum type, const char* src) {
+    GLuint s = glCreateShader(type);
+    glShaderSource(s, 1, &src, nullptr);
+    glCompileShader(s);
+    GLint ok = 0;
+    glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+        char buf[512];
+        glGetShaderInfoLog(s, sizeof(buf), nullptr, buf);
+        LOGE("Shader compile failed: %s", buf);
+    }
+    return s;
+}
+
+static GLuint linkProgram(const char* vs, const char* fs) {
+    GLuint v = compileShader(GL_VERTEX_SHADER, vs);
+    GLuint f = compileShader(GL_FRAGMENT_SHADER, fs);
+    GLuint p = glCreateProgram();
+    glAttachShader(p, v);
+    glAttachShader(p, f);
+    glLinkProgram(p);
+    glDeleteShader(v);
+    glDeleteShader(f);
+    return p;
+}
+
+class NativeScrubEngine {
+public:
+    JavaVM* vm = nullptr;
+    jobject ownerGlobal = nullptr;
+    jmethodID midCreateSurfaceTexture = nullptr;
+
+    ANativeWindow* window = nullptr;
+    EGLDisplay eglDisplay = EGL_NO_DISPLAY;
+    EGLConfig eglConfig = nullptr;
+    EGLContext eglContext = EGL_NO_CONTEXT;
+    EGLSurface eglSurface = EGL_NO_SURFACE;
+
+    GLuint oesTexId = 0;
+    GLuint progOes = 0;
+    GLuint prog2d = 0;
+    GLuint copyFbo = 0;
+
+    jobject surfaceTextureObj = nullptr;
+    jmethodID midUpdateTexImage = nullptr;
+    jmethodID midGetTransformMatrix = nullptr;
+    jfloatArray surfaceTexMatrixArray = nullptr;
+    GLfloat surfaceTexMatrix[16] = {
+        1.f,0.f,0.f,0.f, 0.f,1.f,0.f,0.f,
+        0.f,0.f,1.f,0.f, 0.f,0.f,0.f,1.f
+    };
+    ANativeWindow* decoderWindow = nullptr;
+
+    AMediaExtractor* extractor = nullptr;
+    AMediaCodec* codec = nullptr;
+    int videoTrackIndex = -1;
+    int64_t durationUs = 0;
+    int width = 0;
+    int height = 0;
+    int rotationDeg = 0;
+    float fps = 30.0f;
+    int64_t frameDeltaUs = 33333;
+
+    std::atomic<int64_t> latestSerial{0};
+    std::atomic<int64_t> activeStepSerial{-1};
+    std::atomic<bool> stepInFlight{false};
+    std::atomic<bool> decoderFlushPending{false};
+    std::mutex frameMutex;
+    std::atomic<int> framesAvailable{0};
+
+    std::vector<CachedFrame> frameCache;
+    size_t maxCacheFrames = 42; // ~190MB untuk 1080x1080 RGBA
+    int64_t lastPtsUs = -1;
+    int64_t lastPlayWallUs = 0;
+    bool resumeCatchupPending = false;
+    int64_t resumeCatchupTargetUs = -1;
+    bool inputEos = false;
+    int64_t diagInputWaitUs = 0;
+    int32_t diagResumeRequests = 0;
+    int32_t diagResumeAttempts = 0;
+    int32_t diagResumeSuccess = 0;
+    int32_t diagResumeFailures = 0;
+    int64_t diagResumeTargetUs = -1;
+    int64_t diagResumeFirstOutputPtsUs = -1;
+    int32_t diagInputStatus = -999;
+    int32_t diagOutputStatus = -999;
+    int32_t diagQueuedBuffers = 0;
+    int32_t diagDequeuedBuffers = 0;
+    int64_t diagLastQueuedPtsUs = -1;
+    int64_t diagExtractorSamplePtsUs = -1;
+    int64_t diagOutputWaitUs = 0;
+    int64_t diagReleaseUs = 0;
+    int64_t diagRenderUs = 0;
+    int32_t diagOutputTimeouts = 0;
+    int64_t diagInputBufferUs = 0;
+    int64_t diagSampleReadUs = 0;
+    int64_t diagQueueInputUs = 0;
+    int64_t diagExtractorAdvanceUs = 0;
+    int64_t diagCacheCopyUs = 0;
+    bool outputEos = false;
+    bool needsResync = false;
+    int64_t resyncTargetUs = 0;
+
+    bool initEglIfNeeded(ANativeWindow* win) {
+        if (eglDisplay == EGL_NO_DISPLAY) {
+            eglDisplay = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+            if (eglDisplay == EGL_NO_DISPLAY) return false;
+            eglInitialize(eglDisplay, nullptr, nullptr);
+
+            const EGLint attribs[] = {
+                EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+                EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
+                EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8,
+                EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8,
+                EGL_NONE
+            };
+            EGLint numConfigs = 0;
+            eglChooseConfig(eglDisplay, attribs, &eglConfig, 1, &numConfigs);
+            const EGLint ctxAttribs[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
+            eglContext = eglCreateContext(eglDisplay, eglConfig, EGL_NO_CONTEXT, ctxAttribs);
+        }
+
+        if (eglSurface != EGL_NO_SURFACE) {
+            eglMakeCurrent(eglDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+            eglDestroySurface(eglDisplay, eglSurface);
+            eglSurface = EGL_NO_SURFACE;
+        }
+        eglSurface = eglCreateWindowSurface(eglDisplay, eglConfig, win, nullptr);
+        if (eglSurface == EGL_NO_SURFACE) return false;
+        if (!eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) return false;
+        eglSwapInterval(eglDisplay, 0);
+        eglSwapInterval(eglDisplay, 0);
+
+        if (progOes == 0) {
+            progOes = linkProgram(kVertShader, kFragOes);
+            prog2d = linkProgram(kVertShader, kFrag2d);
+            glGenFramebuffers(1, &copyFbo);
+            glGenTextures(1, &oesTexId);
+            glBindTexture(GL_TEXTURE_EXTERNAL_OES, oesTexId);
+            glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        }
+        return true;
+    }
+
+    bool ensureDecoderSurface(JNIEnv* env) {
+        if (decoderWindow != nullptr && surfaceTextureObj != nullptr) return true;
+        if (!ownerGlobal || !midCreateSurfaceTexture) return false;
+        jobject st = env->CallObjectMethod(ownerGlobal, midCreateSurfaceTexture, (jint)oesTexId);
+        if (!st) return false;
+        surfaceTextureObj = env->NewGlobalRef(st);
+        env->DeleteLocalRef(st);
+        jclass stCls = env->GetObjectClass(surfaceTextureObj);
+        midUpdateTexImage = env->GetMethodID(stCls, "updateTexImage", "()V");
+        midGetTransformMatrix = env->GetMethodID(stCls, "getTransformMatrix", "([F)V");
+        jfloatArray matrixArray = env->NewFloatArray(16);
+        if (matrixArray) {
+            surfaceTexMatrixArray = (jfloatArray)env->NewGlobalRef(matrixArray);
+            env->DeleteLocalRef(matrixArray);
+        }
+        env->DeleteLocalRef(stCls);
+
+        jclass surfCls = env->FindClass("android/view/Surface");
+        jmethodID ctor = env->GetMethodID(surfCls, "<init>", "(Landroid/graphics/SurfaceTexture;)V");
+        jobject surfObj = env->NewObject(surfCls, ctor, surfaceTextureObj);
+        decoderWindow = ANativeWindow_fromSurface(env, surfObj);
+        env->DeleteLocalRef(surfObj);
+        env->DeleteLocalRef(surfCls);
+        return decoderWindow != nullptr;
+    }
+
+    void clearCache() {
+        for (auto& cf : frameCache) {
+            if (cf.texId != 0) glDeleteTextures(1, &cf.texId);
+        }
+        frameCache.clear();
+    }
+
+    void closeClipOnly() {
+        if (codec) {
+            AMediaCodec_stop(codec);
+            AMediaCodec_delete(codec);
+            codec = nullptr;
+        }
+        if (extractor) {
+            AMediaExtractor_delete(extractor);
+            extractor = nullptr;
+        }
+        clearCache();
+        videoTrackIndex = -1;
+        lastPtsUs = -1;
+        inputEos = false;
+        outputEos = false;
+        needsResync = false;
+        framesAvailable.store(0);
+    }
+
+    bool openClip(JNIEnv* env, int fd, int64_t offset, int64_t length, jlong* outInfo) {
+        closeClipOnly(); // EGL & SurfaceTexture DIPERTAHANKAN agar CLIP_SWITCH jauh lebih cepat!
+        extractor = AMediaExtractor_new();
+        if (!extractor) return false;
+        if (AMediaExtractor_setDataSourceFd(extractor, fd, offset, length) != AMEDIA_OK) {
+            closeClipOnly();
+            return false;
+        }
+        int numTracks = AMediaExtractor_getTrackCount(extractor);
+        AMediaFormat* fmt = nullptr;
+        const char* mime = nullptr;
+        for (int i = 0; i < numTracks; ++i) {
+            AMediaFormat* f = AMediaExtractor_getTrackFormat(extractor, i);
+            const char* m = nullptr;
+            if (AMediaFormat_getString(f, AMEDIAFORMAT_KEY_MIME, &m) && m && strncmp(m, "video/", 6) == 0) {
+                videoTrackIndex = i;
+                fmt = f;
+                mime = m;
+                break;
+            }
+            AMediaFormat_delete(f);
+        }
+        if (videoTrackIndex < 0 || !fmt) {
+            closeClipOnly();
+            return false;
+        }
+        AMediaExtractor_selectTrack(extractor, videoTrackIndex);
+        AMediaFormat_getInt64(fmt, AMEDIAFORMAT_KEY_DURATION, &durationUs);
+        AMediaFormat_getInt32(fmt, AMEDIAFORMAT_KEY_WIDTH, &width);
+        AMediaFormat_getInt32(fmt, AMEDIAFORMAT_KEY_HEIGHT, &height);
+        AMediaFormat_getInt32(fmt, "rotation-degrees", &rotationDeg);
+        // Container frame-rate metadata can be rounded or stale.
+        // Estimate cadence from the selected video track's presentation timestamps.
+        float declaredFps = 0.0f;
+        if (!AMediaFormat_getFloat(fmt, AMEDIAFORMAT_KEY_FRAME_RATE, &declaredFps)) {
+            int32_t declaredIntFps = 0;
+            if (AMediaFormat_getInt32(fmt, AMEDIAFORMAT_KEY_FRAME_RATE, &declaredIntFps)) {
+                declaredFps = (float)declaredIntFps;
+            }
+        }
+        fps = (declaredFps >= 1.0f && declaredFps <= 240.0f) ? declaredFps : 30.0f;
+        frameDeltaUs = (int64_t)std::llround(1000000.0 / fps);
+        std::vector<int64_t> sampleIntervalsUs;
+        int64_t previousSamplePtsUs = -1;
+        for (int sampleIndex = 0; sampleIndex < 24; ++sampleIndex) {
+            const int64_t samplePtsUs = AMediaExtractor_getSampleTime(extractor);
+            if (samplePtsUs < 0) break;
+            if (previousSamplePtsUs >= 0 && samplePtsUs > previousSamplePtsUs) {
+                const int64_t intervalUs = samplePtsUs - previousSamplePtsUs;
+                if (intervalUs >= 5000 && intervalUs <= 100000) sampleIntervalsUs.push_back(intervalUs);
+            }
+            previousSamplePtsUs = samplePtsUs;
+            if (!AMediaExtractor_advance(extractor)) break;
+        }
+        AMediaExtractor_seekTo(extractor, 0, AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC);
+        if (sampleIntervalsUs.size() >= 5) {
+            std::sort(sampleIntervalsUs.begin(), sampleIntervalsUs.end());
+            const int64_t measuredDeltaUs = sampleIntervalsUs[sampleIntervalsUs.size() / 2];
+            if (measuredDeltaUs >= 5000 && measuredDeltaUs <= 100000) {
+                frameDeltaUs = measuredDeltaUs;
+                fps = 1000000.0f / (float)measuredDeltaUs;
+            }
+        }
+        LOGI("VIDEO_CADENCE declared=%.2ffps measured=%.2ffps delta=%lldus samples=%zu",
+             declaredFps, fps, (long long)frameDeltaUs, sampleIntervalsUs.size());
+
+        codec = AMediaCodec_createDecoderByType(mime);
+        if (!codec) {
+            AMediaFormat_delete(fmt);
+            closeClipOnly();
+            return false;
+        }
+
+        if (window && initEglIfNeeded(window)) {
+            ensureDecoderSurface(env);
+        }
+        AMediaFormat_setInt32(fmt, "operating-rate", (int32_t)std::lround(fps));
+        AMediaFormat_setInt32(fmt, "priority", 0);
+        AMediaCodec_configure(codec, fmt, decoderWindow, nullptr, 0);
+        AMediaCodec_start(codec);
+        AMediaFormat_delete(fmt);
+
+        outInfo[0] = durationUs;
+        outInfo[1] = width;
+        outInfo[2] = height;
+        outInfo[3] = rotationDeg;
+        outInfo[4] = (jlong)std::llround(fps * 1000.0f);
+        outInfo[5] = frameDeltaUs;
+        return true;
+    }
+
+    void drawQuad(GLuint program, GLuint texTarget, GLuint texId, bool flipY = false) {
+        static const GLfloat vertsNormal[] = {
+            -1.f, -1.f,  0.f, 1.f,
+             1.f, -1.f,  1.f, 1.f,
+            -1.f,  1.f,  0.f, 0.f,
+             1.f,  1.f,  1.f, 0.f
+        };
+        static const GLfloat vertsFlipY[] = {
+            -1.f, -1.f,  0.f, 0.f,
+             1.f, -1.f,  1.f, 0.f,
+            -1.f,  1.f,  0.f, 1.f,
+             1.f,  1.f,  1.f, 1.f
+        };
+        const GLfloat* verts = flipY ? vertsFlipY : vertsNormal;
+        glUseProgram(program);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(texTarget, texId);
+        static std::unordered_map<GLuint, std::pair<GLint, GLint>> locCache;
+        auto it = locCache.find(program);
+        GLint aPos = -1, aTex = -1;
+        if (it == locCache.end()) {
+            aPos = glGetAttribLocation(program, "aPos");
+            aTex = glGetAttribLocation(program, "aTex");
+            locCache[program] = {aPos, aTex};
+        } else {
+            aPos = it->second.first;
+            aTex = it->second.second;
+        }
+        if (program == progOes) {
+            static GLint matrixLoc = -2;
+            if (matrixLoc == -2) matrixLoc = glGetUniformLocation(program, "uTexMatrix");
+            if (matrixLoc >= 0) glUniformMatrix4fv(matrixLoc, 1, GL_FALSE, surfaceTexMatrix);
+        }
+        glEnableVertexAttribArray(aPos);
+        glEnableVertexAttribArray(aTex);
+        glVertexAttribPointer(aPos, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(GLfloat), verts);
+        glVertexAttribPointer(aTex, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(GLfloat), verts + 2);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    }
+
+    void updateSurfaceTextureMatrix(JNIEnv* env) {
+        if (!surfaceTextureObj || !midGetTransformMatrix) return;
+        jfloatArray matrix = surfaceTexMatrixArray;
+        if (!matrix) return;
+        env->CallVoidMethod(surfaceTextureObj, midGetTransformMatrix, matrix);
+        env->GetFloatArrayRegion(matrix, 0, 16, surfaceTexMatrix);
+    }
+
+    void renderOesToScreen(JNIEnv* env) {
+        if (!surfaceTextureObj || !midUpdateTexImage) return;
+        env->CallVoidMethod(surfaceTextureObj, midUpdateTexImage);
+        updateSurfaceTextureMatrix(env);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glViewport(0, 0, ANativeWindow_getWidth(window), ANativeWindow_getHeight(window));
+        drawQuad(progOes, GL_TEXTURE_EXTERNAL_OES, oesTexId, true);
+        eglSwapBuffers(eglDisplay, eglSurface);
+    }
+
+    void storeCurrentOesInCache(int64_t ptsUs) {
+        if (width <= 0 || height <= 0) return;
+        for (auto& cf : frameCache) {
+            if (std::llabs(cf.ptsUs - ptsUs) < 4000) return;
+        }
+        GLuint tex = 0;
+        if (frameCache.size() >= maxCacheFrames) {
+            tex = frameCache.front().texId;
+            frameCache.erase(frameCache.begin());
+        } else {
+            glGenTextures(1, &tex);
+            glBindTexture(GL_TEXTURE_2D, tex);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, copyFbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+        glViewport(0, 0, width, height);
+        drawQuad(progOes, GL_TEXTURE_EXTERNAL_OES, oesTexId, false);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        frameCache.push_back({ptsUs, tex, width, height});
+    }
+
+    bool renderCachedFrame(int64_t targetUs, bool exact, int64_t* outPtsUs) {
+        if (frameCache.empty()) return false;
+        int bestIdx = -1;
+        int64_t bestDiff = INT64_MAX;
+        for (int i = 0; i < (int)frameCache.size(); ++i) {
+            int64_t d = std::llabs(frameCache[i].ptsUs - targetUs);
+            if (d < bestDiff) {
+                bestDiff = d;
+                bestIdx = i;
+            }
+        }
+        int64_t thresh = exact ? (frameDeltaUs / 2 + 2000) : (frameDeltaUs * 2);
+        if (bestIdx >= 0 && bestDiff <= thresh) {
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glViewport(0, 0, ANativeWindow_getWidth(window), ANativeWindow_getHeight(window));
+            drawQuad(prog2d, GL_TEXTURE_2D, frameCache[bestIdx].texId, false);
+            eglSwapBuffers(eglDisplay, eglSurface);
+            *outPtsUs = frameCache[bestIdx].ptsUs;
+            return true;
+        }
+        return false;
+    }
+
+    bool decodeNextFrame(JNIEnv* env, bool skipCacheCopy, int64_t* outPtsUs, bool* outEos,
+               bool present = true, int64_t cacheFromUs = -1,
+               int64_t presentAtOrAfterUs = -1, int maxPolls = 250,
+               int64_t inputWaitUs = 2000) {
+    if (!codec || !extractor) return false;
+              // PLAY_FRAME is an asynchronous automatic forward-step. First take
+    // any output that the codec has already produced; queueing more input
+    // while output is waiting can stall AMediaCodec_queueInputBuffer().
+    // Restrict this optimization to short, non-blocking playback ticks so
+    // manual forward/reverse stepping keeps its existing decode order.
+    if (maxPolls <= 4 && inputWaitUs == 0) {
+        AMediaCodecBufferInfo readyInfo;
+        const int64_t readyWaitStartUs = nowUs();
+        ssize_t readyOutIdx = AMediaCodec_dequeueOutputBuffer(codec, &readyInfo, 0);
+        diagOutputWaitUs = std::max<int64_t>(diagOutputWaitUs, nowUs() - readyWaitStartUs);
+        if (readyOutIdx == AMEDIACODEC_INFO_TRY_AGAIN_LATER) {
+            ++diagOutputTimeouts;
+        } else if (readyOutIdx >= 0) {
+            if (readyInfo.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM) {
+                outputEos = true;
+                *outEos = true;
+            }
+            bool readyRender = readyInfo.size > 0 &&
+                (presentAtOrAfterUs < 0 ||
+                 readyInfo.presentationTimeUs + frameDeltaUs / 2 >= presentAtOrAfterUs);
+            const int64_t readyReleaseStartUs = nowUs();
+            AMediaCodec_releaseOutputBuffer(codec, readyOutIdx, readyRender);
+            diagReleaseUs += nowUs() - readyReleaseStartUs;
+            if (readyRender) {
+                *outPtsUs = readyInfo.presentationTimeUs;
+                lastPtsUs = readyInfo.presentationTimeUs;
+                if (present) {
+                    const int64_t readyRenderStartUs = nowUs();
+                    renderOesToScreen(env);
+                    diagRenderUs += nowUs() - readyRenderStartUs;
+                } else {
+                    env->CallVoidMethod(surfaceTextureObj, midUpdateTexImage);
+                    updateSurfaceTextureMatrix(env);
+                }
+                if (!skipCacheCopy &&
+                    (cacheFromUs < 0 || readyInfo.presentationTimeUs >= cacheFromUs)) {
+                    const int64_t readyCacheStartUs = nowUs();
+                    storeCurrentOesInCache(readyInfo.presentationTimeUs);
+                    diagCacheCopyUs += nowUs() - readyCacheStartUs;
+                }
+                return true;
+            }
+            if (outputEos) return false;
+        }
+    }
+    // playback pre-drain complete; normal decoder polling follows.
+    AMediaCodecBufferInfo info;
+    int loops = 0;
+    while (loops++ < maxPolls) {
+        const int64_t activeSerial = activeStepSerial.load(std::memory_order_relaxed);
+        if (activeSerial >= 0 && latestSerial.load(std::memory_order_relaxed) != activeSerial) return false;
+        if (!inputEos) {
+            const int64_t inputWaitStartUs = nowUs();
+            ssize_t inIdx = AMediaCodec_dequeueInputBuffer(codec, inputWaitUs);
+            diagInputStatus = (int32_t)inIdx;
+            diagInputWaitUs = std::max<int64_t>(diagInputWaitUs, nowUs() - inputWaitStartUs);
+            if (inIdx >= 0) {
+                size_t bufSize = 0;
+                const int64_t diagInputBufferUsStartUs = nowUs();
+                uint8_t* buf = AMediaCodec_getInputBuffer(codec, inIdx, &bufSize);
+                diagInputBufferUs += nowUs() - diagInputBufferUsStartUs;
+                const int64_t diagSampleReadUsStartUs = nowUs();
+                ssize_t sampleSize = AMediaExtractor_readSampleData(extractor, buf, bufSize);
+                diagSampleReadUs += nowUs() - diagSampleReadUsStartUs;
+                if (sampleSize < 0) {
+                    const int64_t queueStartUs = nowUs();
+                    AMediaCodec_queueInputBuffer(codec, inIdx, 0, 0, 0, AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM);
+                    diagQueueInputUs += nowUs() - queueStartUs;
+                    inputEos = true;
+                } else {
+                    int64_t pts = AMediaExtractor_getSampleTime(extractor);
+                    diagExtractorSamplePtsUs = pts;
+                    const int64_t queueStartUs = nowUs();
+                    AMediaCodec_queueInputBuffer(codec, inIdx, 0, sampleSize, pts, 0);
+                    ++diagQueuedBuffers;
+                    diagLastQueuedPtsUs = pts;
+                    diagQueueInputUs += nowUs() - queueStartUs;
+                    const int64_t diagExtractorAdvanceUsStartUs = nowUs();
+                    AMediaExtractor_advance(extractor);
+                    diagExtractorAdvanceUs += nowUs() - diagExtractorAdvanceUsStartUs;
+                }
+            }
+        }
+        const int64_t outputWaitStartUs = nowUs();
+        ssize_t outIdx = AMediaCodec_dequeueOutputBuffer(codec, &info, inputWaitUs == 0 ? 0 : 1000);
+            diagOutputStatus = (int32_t)outIdx;
+            if (outIdx >= 0) ++diagDequeuedBuffers;
+        diagOutputWaitUs = std::max<int64_t>(diagOutputWaitUs, nowUs() - outputWaitStartUs);
+        if (outIdx == AMEDIACODEC_INFO_TRY_AGAIN_LATER) ++diagOutputTimeouts;
+        if (outIdx >= 0) {
+                      if (info.size > 0 && diagResumeStartWallUs > 0 && diagResumeFirstOutputPtsUs < 0) {
+                          diagResumeFirstOutputPtsUs = info.presentationTimeUs;
+                          diagResumeFirstOutputCostUs = nowUs() - diagResumeStartWallUs;
+                      }
+            const int64_t currentSerial = activeStepSerial.load(std::memory_order_relaxed);
+            if (currentSerial >= 0 && latestSerial.load(std::memory_order_relaxed) != currentSerial) {
+                AMediaCodec_releaseOutputBuffer(codec, outIdx, false);
+                return false;
+            }
+            if (info.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM) {
+                outputEos = true;
+                *outEos = true;
+            }
+            bool render = info.size > 0 &&
+                (presentAtOrAfterUs < 0 ||
+                 info.presentationTimeUs + frameDeltaUs / 2 >= presentAtOrAfterUs);
+            const int64_t releaseStartUs = nowUs();
+            AMediaCodec_releaseOutputBuffer(codec, outIdx, render);
+            diagReleaseUs += nowUs() - releaseStartUs;
+            if (render) {
+                *outPtsUs = info.presentationTimeUs;
+                lastPtsUs = info.presentationTimeUs;
+                const int64_t renderStartUs = nowUs();
+                if (present) renderOesToScreen(env);
+                diagRenderUs += nowUs() - renderStartUs;
+                else {
+                    env->CallVoidMethod(surfaceTextureObj, midUpdateTexImage);
+                    updateSurfaceTextureMatrix(env);
+                }
+                if (!skipCacheCopy &&
+                    (cacheFromUs < 0 || info.presentationTimeUs >= cacheFromUs)) {
+                    const int64_t diagCacheCopyUsStartUs = nowUs();
+                    storeCurrentOesInCache(info.presentationTimeUs);
+                    diagCacheCopyUs += nowUs() - diagCacheCopyUsStartUs;
+                }
+                return true;
+            }
+            if (outputEos) return false;
+        }
+    }
+    return false;
+}
+
+    void destroy(JNIEnv* env) {
+        closeClipOnly();
+        if (decoderWindow) {
+            ANativeWindow_release(decoderWindow);
+            decoderWindow = nullptr;
+        }
+        if (surfaceTexMatrixArray) {
+            env->DeleteGlobalRef(surfaceTexMatrixArray);
+            surfaceTexMatrixArray = nullptr;
+        }
+        if (surfaceTextureObj) {
+            env->DeleteGlobalRef(surfaceTextureObj);
+            surfaceTextureObj = nullptr;
+        }
+        if (eglDisplay != EGL_NO_DISPLAY) {
+            if (copyFbo) glDeleteFramebuffers(1, &copyFbo);
+            if (oesTexId) glDeleteTextures(1, &oesTexId);
+            if (progOes) glDeleteProgram(progOes);
+            if (prog2d) glDeleteProgram(prog2d);
+            eglMakeCurrent(eglDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+            if (eglSurface != EGL_NO_SURFACE) eglDestroySurface(eglDisplay, eglSurface);
+            if (eglContext != EGL_NO_CONTEXT) eglDestroyContext(eglDisplay, eglContext);
+            eglTerminate(eglDisplay);
+            eglDisplay = EGL_NO_DISPLAY;
+        }
+        if (window) {
+            ANativeWindow_release(window);
+            window = nullptr;
+        }
+        if (ownerGlobal) {
+            env->DeleteGlobalRef(ownerGlobal);
+            ownerGlobal = nullptr;
+        }
+    }
+};
+
+} // namespace
+
+extern "C" {
+
+JNIEXPORT jlong JNICALL
+Java_com_cupcake_scrubengine_NativeScrubEngine_nativeCreate(JNIEnv* env, jobject thiz) {
+    auto* eng = new NativeScrubEngine();
+    env->GetJavaVM(&eng->vm);
+    eng->ownerGlobal = env->NewGlobalRef(thiz);
+    jclass cls = env->GetObjectClass(thiz);
+    eng->midCreateSurfaceTexture = env->GetMethodID(cls, "createDecoderSurfaceTexture", "(I)Landroid/graphics/SurfaceTexture;");
+    env->DeleteLocalRef(cls);
+    return reinterpret_cast<jlong>(eng);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_cupcake_scrubengine_NativeScrubEngine_nativeOpen(
+    JNIEnv* env, jobject, jlong handle, jint fd, jlong offset, jlong length, jlongArray outInfo) {
+    auto* eng = reinterpret_cast<NativeScrubEngine*>(handle);
+    if (!eng) return JNI_FALSE;
+    jlong info[6] = {0};
+    bool ok = eng->openClip(env, fd, offset, length, info);
+    if (ok) env->SetLongArrayRegion(outInfo, 0, 6, info);
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_cupcake_scrubengine_NativeScrubEngine_nativeAttachSurface(
+    JNIEnv* env, jobject, jlong handle, jobject surface) {
+    auto* eng = reinterpret_cast<NativeScrubEngine*>(handle);
+    if (!eng || !surface) return JNI_FALSE;
+    if (eng->window) ANativeWindow_release(eng->window);
+    eng->window = ANativeWindow_fromSurface(env, surface);
+    bool ok = eng->window && eng->initEglIfNeeded(eng->window);
+    if (ok) eng->ensureDecoderSurface(env);
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_cupcake_scrubengine_NativeScrubEngine_nativeDetachSurface(JNIEnv*, jobject, jlong handle) {
+    auto* eng = reinterpret_cast<NativeScrubEngine*>(handle);
+    if (!eng) return;
+    if (eng->eglDisplay != EGL_NO_DISPLAY && eng->eglSurface != EGL_NO_SURFACE) {
+        eglMakeCurrent(eng->eglDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        eglDestroySurface(eng->eglDisplay, eng->eglSurface);
+        eng->eglSurface = EGL_NO_SURFACE;
+    }
+    if (eng->window) {
+        ANativeWindow_release(eng->window);
+        eng->window = nullptr;
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_cupcake_scrubengine_NativeScrubEngine_nativeUpdateLatestSerial(JNIEnv*, jobject, jlong handle, jlong serial) {
+    auto* eng = reinterpret_cast<NativeScrubEngine*>(handle);
+    if (eng) {
+        if (eng->stepInFlight.load(std::memory_order_acquire) &&
+            eng->activeStepSerial.load(std::memory_order_relaxed) != serial) {
+            eng->decoderFlushPending.store(true, std::memory_order_release);
+        }
+        eng->latestSerial.store(serial, std::memory_order_release);
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_cupcake_scrubengine_NativeScrubEngine_nativeOnFrameAvailable(JNIEnv*, jobject, jlong handle) {
+    auto* eng = reinterpret_cast<NativeScrubEngine*>(handle);
+    if (eng) eng->framesAvailable.fetch_add(1);
+}
+
+JNIEXPORT void JNICALL
+Java_com_cupcake_scrubengine_NativeScrubEngine_nativeMarkNeedsResync(JNIEnv*, jobject, jlong handle, jlong sourceUs) {
+    auto* eng = reinterpret_cast<NativeScrubEngine*>(handle);
+    if (!eng) return;
+    eng->needsResync = true;
+    eng->lastPlayWallUs = 0;
+    eng->resyncTargetUs = sourceUs;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
+    JNIEnv* env, jobject, jlong handle, jlong targetUs, jint mode, jlong serial, jboolean forceFlush, jlongArray outStats) {
+    auto* eng = reinterpret_cast<NativeScrubEngine*>(handle);
+    if (!eng || !eng->codec || !eng->extractor || !eng->window) return JNI_FALSE;
+    int64_t t0 = nowUs();
+    jlong stats[9] = {-1, 0, 0, 0, 0, 0, 0, 0, (jlong)eng->frameCache.size()};
+
+    int64_t cachedPts = -1;
+    if (!forceFlush && eng->renderCachedFrame(targetUs, mode != MODE_FAST_SWIPE, &cachedPts)) {
+        stats[0] = cachedPts;
+        stats[1] = nowUs() - t0;
+        stats[7] = 1; // cacheHit
+        stats[8] = (jlong)eng->frameCache.size();
+        env->SetLongArrayRegion(outStats, 0, 9, stats);
+        return JNI_TRUE;
+    }
+
+    bool doFlush = forceFlush || eng->needsResync || targetUs < eng->lastPtsUs - eng->frameDeltaUs || (targetUs - eng->lastPtsUs > 1500000);
+    if (doFlush) {
+        AMediaExtractor_seekTo(eng->extractor, targetUs, AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC);
+        AMediaCodec_flush(eng->codec);
+        eng->inputEos = false;
+        eng->outputEos = false;
+        eng->needsResync = false;
+        stats[2] = 1; // usedFlush
+    }
+
+    int64_t pts = -1;
+    bool eos = false;
+    bool ok = eng->decodeNextFrame(env, mode == MODE_FAST_SWIPE, &pts, &eos);
+    stats[0] = pts;
+    stats[1] = nowUs() - t0;
+    stats[3] = eos ? 1 : 0;
+    stats[8] = (jlong)eng->frameCache.size();
+    env->SetLongArrayRegion(outStats, 0, 9, stats);
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_cupcake_scrubengine_NativeScrubEngine_nativeStepFrame(
+    JNIEnv* env, jobject, jlong handle, jint direction, jlongArray outStats) {
+    auto* eng = reinterpret_cast<NativeScrubEngine*>(handle);
+    if (!eng || !eng->codec || !eng->extractor || !eng->window) return JNI_FALSE;
+    eng->stepInFlight.store(true, std::memory_order_release);
+    eng->activeStepSerial.store(eng->latestSerial.load(std::memory_order_acquire), std::memory_order_relaxed);
+    struct StepFlightGuard {
+        NativeScrubEngine* engine;
+        ~StepFlightGuard() { engine->stepInFlight.store(false, std::memory_order_release); }
+    } stepFlightGuard{eng};
+    eng->activeStepSerial.store(eng->latestSerial.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    int64_t t0 = nowUs();
+    jlong stats[31] = {-1, 0, 0, 0, 0, 0, 0, 0, (jlong)eng->frameCache.size(), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -999, -999, 0, 0, -1, -1};
+    eng->diagInputWaitUs = 0;
+    eng->diagOutputWaitUs = 0;
+    eng->diagReleaseUs = 0;
+    eng->diagRenderUs = 0;
+    eng->diagOutputTimeouts = 0;
+    eng->diagInputBufferUs = 0;
+    eng->diagSampleReadUs = 0;
+    eng->diagQueueInputUs = 0;
+    eng->diagExtractorAdvanceUs = 0;
+    eng->diagCacheCopyUs = 0;
+    eng->diagInputStatus = -999;
+    eng->diagOutputStatus = -999;
+    eng->diagQueuedBuffers = 0;
+    eng->diagDequeuedBuffers = 0;
+    eng->diagLastQueuedPtsUs = -1;
+    eng->diagExtractorSamplePtsUs = -1;
+
+    // Mode Play cepat: direction == 2 berarti maju TANPA copy FBO ke cache!
+    bool fastPlay = (direction == 3);
+    if (eng->decoderFlushPending.exchange(false, std::memory_order_acq_rel)) {
+        const int64_t resumeTarget = std::max<int64_t>(0, eng->lastPtsUs + eng->frameDeltaUs);
+        // Resume continues from the decoder's existing position and queue.
+        // Seeking/flushing is reserved for an explicit user position change.
+        eng->lastPlayWallUs = 0;
+        eng->resumeCatchupPending = (direction == 3);
+        eng->resumeCatchupTargetUs = resumeTarget;
+    }
+    int dir = fastPlay ? 1 : direction;
+
+    if (dir < 0) {
+        int64_t target = (eng->lastPtsUs > eng->frameDeltaUs) ? (eng->lastPtsUs - eng->frameDeltaUs) : 0;
+        int64_t cachedPts = -1;
+        if (eng->renderCachedFrame(target, true, &cachedPts)) {
+            eng->lastPtsUs = cachedPts;
+            stats[0] = cachedPts;
+            stats[1] = nowUs() - t0;
+            stats[7] = 1;
+            stats[8] = (jlong)eng->frameCache.size();
+            stats[9] = eng->diagInputWaitUs;
+            stats[10] = eng->diagOutputWaitUs;
+            stats[11] = eng->diagReleaseUs;
+            stats[12] = eng->diagRenderUs;
+            stats[13] = eng->diagOutputTimeouts;
+            stats[14] = eng->diagInputBufferUs;
+            stats[15] = eng->diagSampleReadUs;
+            stats[16] = eng->diagQueueInputUs;
+            stats[17] = eng->diagExtractorAdvanceUs;
+            stats[18] = eng->diagCacheCopyUs;
+stats[19] = eng->diagInputStatus;
+            stats[20] = eng->diagOutputStatus;
+            stats[21] = eng->diagQueuedBuffers;
+            stats[22] = eng->diagDequeuedBuffers;
+            stats[23] = eng->diagLastQueuedPtsUs;
+            stats[24] = eng->diagExtractorSamplePtsUs;
+            stats[25] = eng->diagResumeRequests;
+    stats[26] = eng->diagResumeAttempts;
+    stats[27] = eng->diagResumeSuccess;
+    stats[28] = eng->diagResumeFailures;
+    stats[29] = eng->diagResumeTargetUs;
+    stats[30] = eng->diagResumeFirstOutputPtsUs;
+    env->SetLongArrayRegion(outStats, 0, 31, stats);
+            return JNI_TRUE;
+        }
+        // Refill the GOP forward to the exact reverse target. Returning the first
+        // sync frame caused visible jumps (for example 2.15s -> 2.00s -> 0s).
+        AMediaExtractor_seekTo(eng->extractor, target, AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC);
+        AMediaCodec_flush(eng->codec);
+        eng->inputEos = false;
+        eng->outputEos = false;
+        stats[2] = 1;
+        const int64_t cacheFromUs = std::max<int64_t>(
+            0, target - (int64_t)(eng->maxCacheFrames - 1) * eng->frameDeltaUs);
+        int64_t pts = -1;
+        bool eos = false;
+        bool ok = false;
+        int decodedFrames = 0;
+        while (decodedFrames < 180) {
+            int64_t decodedPts = -1;
+            bool frameEos = false;
+            bool gotFrame = eng->decodeNextFrame(
+                env, false, &decodedPts, &frameEos, false, cacheFromUs);
+            if (!gotFrame) {
+                          eos = frameEos;
+                          break;
+                      }
+            ++decodedFrames;
+            pts = decodedPts;
+            eos = frameEos;
+            if (decodedPts + eng->frameDeltaUs / 2 >= target) {
+                ok = true;
+                break;
+            }
+        }
+        if (ok) {
+            int64_t renderedPts = -1;
+            if (eng->renderCachedFrame(target, true, &renderedPts)) {
+                pts = renderedPts;
+                eng->lastPtsUs = renderedPts;
+            } else {
+                eng->renderOesToScreen(env);
+                eng->lastPtsUs = pts;
+            }
+        }
+        stats[0] = ok ? pts : -1;
+        stats[1] = nowUs() - t0;
+        stats[3] = eos ? 1 : 0;
+        stats[4] = decodedFrames > 0 ? decodedFrames - 1 : (fastPlay && !eos ? -1 : 0);
+        stats[8] = (jlong)eng->frameCache.size();
+        stats[9] = eng->diagInputWaitUs;
+            stats[10] = eng->diagOutputWaitUs;
+            stats[11] = eng->diagReleaseUs;
+            stats[12] = eng->diagRenderUs;
+            stats[13] = eng->diagOutputTimeouts;
+            stats[14] = eng->diagInputBufferUs;
+            stats[15] = eng->diagSampleReadUs;
+            stats[16] = eng->diagQueueInputUs;
+            stats[17] = eng->diagExtractorAdvanceUs;
+            stats[18] = eng->diagCacheCopyUs;
+stats[19] = eng->diagInputStatus;
+            stats[20] = eng->diagOutputStatus;
+            stats[21] = eng->diagQueuedBuffers;
+            stats[22] = eng->diagDequeuedBuffers;
+            stats[23] = eng->diagLastQueuedPtsUs;
+            stats[24] = eng->diagExtractorSamplePtsUs;
+            stats[25] = eng->diagResumeRequests;
+    stats[26] = eng->diagResumeAttempts;
+    stats[27] = eng->diagResumeSuccess;
+    stats[28] = eng->diagResumeFailures;
+    stats[29] = eng->diagResumeTargetUs;
+    stats[30] = eng->diagResumeFirstOutputPtsUs;
+    env->SetLongArrayRegion(outStats, 0, 31, stats);
+        return ok ? JNI_TRUE : JNI_FALSE;
+    }
+
+    // Cek EOS sebelum decode agar tidak mencatat false fail di ujung klip
+    if (eng->outputEos || (eng->durationUs > 0 && eng->lastPtsUs >= eng->durationUs - eng->frameDeltaUs)) {
+        stats[0] = eng->durationUs;
+        stats[1] = nowUs() - t0;
+        stats[3] = 1; // isEos = true
+        stats[8] = (jlong)eng->frameCache.size();
+        stats[9] = eng->diagInputWaitUs;
+            stats[10] = eng->diagOutputWaitUs;
+            stats[11] = eng->diagReleaseUs;
+            stats[12] = eng->diagRenderUs;
+            stats[13] = eng->diagOutputTimeouts;
+            stats[14] = eng->diagInputBufferUs;
+            stats[15] = eng->diagSampleReadUs;
+            stats[16] = eng->diagQueueInputUs;
+            stats[17] = eng->diagExtractorAdvanceUs;
+            stats[18] = eng->diagCacheCopyUs;
+stats[19] = eng->diagInputStatus;
+            stats[20] = eng->diagOutputStatus;
+            stats[21] = eng->diagQueuedBuffers;
+            stats[22] = eng->diagDequeuedBuffers;
+            stats[23] = eng->diagLastQueuedPtsUs;
+            stats[24] = eng->diagExtractorSamplePtsUs;
+            stats[25] = eng->diagResumeRequests;
+    stats[26] = eng->diagResumeAttempts;
+    stats[27] = eng->diagResumeSuccess;
+    stats[28] = eng->diagResumeFailures;
+    stats[29] = eng->diagResumeTargetUs;
+    stats[30] = eng->diagResumeFirstOutputPtsUs;
+    env->SetLongArrayRegion(outStats, 0, 31, stats);
+        return JNI_TRUE;
+    }
+
+    int64_t pts = -1;
+    bool eos = false;
+    bool ok = false;
+    int decodedFrames = 0;
+    if (fastPlay) {
+        const int64_t tickUs = nowUs();
+        const bool resumeCatchup = eng->resumeCatchupPending;
+        if (!resumeCatchup && eng->lastPlayWallUs <= 0) eng->lastPlayWallUs = tickUs;
+        const int64_t elapsedUs = resumeCatchup
+            ? eng->frameDeltaUs
+            : std::max<int64_t>(eng->frameDeltaUs, tickUs - eng->lastPlayWallUs);
+        const int64_t playTargetUs = resumeCatchup
+            ? eng->resumeCatchupTargetUs
+            : (eng->lastPtsUs >= 0 ? eng->lastPtsUs + elapsedUs : -1);
+        while (decodedFrames < 1) {
+  int64_t candidatePts = -1;
+  bool frameEos = false;
+  bool gotFrame = eng->decodeNextFrame(
+      env, true, &candidatePts, &frameEos, true, -1, playTargetUs, 1, 0);
+  if (!gotFrame) {
+      eos = frameEos;
+      if (eos) break;
+      continue;
+  }
+  ++decodedFrames;
+  pts = candidatePts;
+  eos = frameEos;
+  if (playTargetUs < 0 || candidatePts + eng->frameDeltaUs / 2 >= playTargetUs) {
+if (resumeCatchup) eng->resumeCatchupPending = false;
+ok = true;
+      break;
+  }
+        }
+        if (!ok && pts >= 0) {
+  eng->renderOesToScreen(env);
+  ok = true;
+        }
+                if (ok) eng->lastPlayWallUs = tickUs;
+    } else {
+        eng->lastPlayWallUs = 0;
+        ok = eng->decodeNextFrame(env, false, &pts, &eos);
+        decodedFrames = ok ? 1 : 0;
+    }
+    stats[0] = pts;
+    stats[1] = nowUs() - t0;
+    stats[3] = eos ? 1 : 0;
+    stats[4] = decodedFrames > 0 ? decodedFrames - 1 : 0;
+    stats[8] = (jlong)eng->frameCache.size();
+    stats[9] = eng->diagInputWaitUs;
+            stats[10] = eng->diagOutputWaitUs;
+            stats[11] = eng->diagReleaseUs;
+            stats[12] = eng->diagRenderUs;
+            stats[13] = eng->diagOutputTimeouts;
+            stats[14] = eng->diagInputBufferUs;
+            stats[15] = eng->diagSampleReadUs;
+            stats[16] = eng->diagQueueInputUs;
+            stats[17] = eng->diagExtractorAdvanceUs;
+            stats[18] = eng->diagCacheCopyUs;
+stats[19] = eng->diagInputStatus;
+            stats[20] = eng->diagOutputStatus;
+            stats[21] = eng->diagQueuedBuffers;
+            stats[22] = eng->diagDequeuedBuffers;
+            stats[23] = eng->diagLastQueuedPtsUs;
+            stats[24] = eng->diagExtractorSamplePtsUs;
+            stats[25] = eng->diagResumeRequests;
+    stats[26] = eng->diagResumeAttempts;
+    stats[27] = eng->diagResumeSuccess;
+    stats[28] = eng->diagResumeFailures;
+    stats[29] = eng->diagResumeTargetUs;
+    stats[30] = eng->diagResumeFirstOutputPtsUs;
+    env->SetLongArrayRegion(outStats, 0, 31, stats);
+    return (ok || eos) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_cupcake_scrubengine_NativeScrubEngine_nativeCloseClip(JNIEnv*, jobject, jlong handle) {
+    auto* eng = reinterpret_cast<NativeScrubEngine*>(handle);
+    if (eng) eng->closeClipOnly();
+}
+
+JNIEXPORT void JNICALL
+Java_com_cupcake_scrubengine_NativeScrubEngine_nativeDestroy(JNIEnv* env, jobject, jlong handle) {
+    auto* eng = reinterpret_cast<NativeScrubEngine*>(handle);
+    if (eng) {
+        eng->destroy(env);
+        delete eng;
+    }
+}
+
+} // extern "C"
