@@ -749,6 +749,16 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
     JNIEnv* env, jobject, jlong handle, jlong targetUs, jint mode, jlong serial, jboolean forceFlush, jlongArray outStats) {
     auto* eng = reinterpret_cast<NativeScrubEngine*>(handle);
     if (!eng || !eng->codec || !eng->extractor || !eng->window) return JNI_FALSE;
+    if (eng->latestSerial.load(std::memory_order_acquire) != serial) return JNI_FALSE;
+    eng->stepInFlight.store(true, std::memory_order_release);
+    eng->activeStepSerial.store(serial, std::memory_order_release);
+    struct ScrubFlightGuard {
+        NativeScrubEngine* engine;
+        ~ScrubFlightGuard() {
+            engine->activeStepSerial.store(-1, std::memory_order_release);
+            engine->stepInFlight.store(false, std::memory_order_release);
+        }
+    } scrubFlightGuard{eng};
     int64_t t0 = nowUs();
     jlong stats[9] = {-1, 0, 0, 0, 0, 0, 0, 0, (jlong)eng->frameCache.size()};
 
@@ -794,7 +804,10 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeStepFrame(
     eng->activeStepSerial.store(requestSerial, std::memory_order_release);
     struct StepFlightGuard {
         NativeScrubEngine* engine;
-        ~StepFlightGuard() { engine->stepInFlight.store(false, std::memory_order_release); }
+        ~StepFlightGuard() {
+            engine->activeStepSerial.store(-1, std::memory_order_release);
+            engine->stepInFlight.store(false, std::memory_order_release);
+        }
     } stepFlightGuard{eng};
     if (eng->latestSerial.load(std::memory_order_acquire) != requestSerial) return JNI_FALSE;
     int64_t t0 = nowUs();
