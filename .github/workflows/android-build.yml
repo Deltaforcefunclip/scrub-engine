@@ -2215,10 +2215,10 @@ jobs:
           s = p.read_text()
           pattern = r"(?m)^([ \t]*)AMediaCodec_configure\(([^,]+),\s*([^,]+),"
           matches = list(re.finditer(pattern, s))
-          if len(matches) != 2:
-              raise SystemExit(f"Expected initial and resume codec configure calls, found {len(matches)}")
-          # The resume configure call is part of a chained if-condition.
-          # Insert standalone hint statements only before the initial call.
+          if len(matches) < 1:
+              raise SystemExit("Initial codec configure call not found")
+          # Pause recovery intentionally reuses the existing codec, so only the
+          # initial configure call remains and receives the operating-rate hint.
           m = matches[0]
           indent, codec_expr, format_expr = m.groups()
           hints = (
