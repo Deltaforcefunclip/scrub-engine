@@ -1312,7 +1312,7 @@ class MainActivity : AppCompatActivity() {
                         timelineView.setPlayheadMs(playheadMs)
                         updateTimecode(playheadMs)
                         updateOverlayPreview(playheadMs)
-                        schedulePlaybackRetry()
+                        // Continue on the next 30fps Choreographer deadline.
                     } else {
                         stopPlayback()
                     }
