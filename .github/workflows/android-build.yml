@@ -2,13 +2,13 @@ name: Android Build
 
 on:
   push:
-    branches: [main]
+    branches: [main, refactor/native-source-and-playback]
   pull_request:
-    branches: [main]
+    branches: [main, refactor/native-source-and-playback]
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-debug:
@@ -1687,54 +1687,6 @@ jobs:
           print("Restored a bounded 1ms MediaCodec output wait and capped transient resume retries to 60 (about 240ms).")
           PY
 
-      - name: Drain decoder output before feeding new input
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-
-          p = Path("app/src/main/cpp/scrub_engine.cpp")
-          s = p.read_text()
-          start = s.index("    bool decodeNextFrame(")
-          brace = s.find("{", start)
-          if brace < 0:
-              raise SystemExit("decodeNextFrame opening brace missing")
-
-          def block_end(text, opening):
-              brace_pos = text.find("{", opening)
-              if brace_pos < 0:
-                  raise SystemExit("Missing block opening brace")
-              depth = 0
-              for i in range(brace_pos, len(text)):
-                  if text[i] == "{":
-                      depth += 1
-                  elif text[i] == "}":
-                      depth -= 1
-                      if depth == 0:
-                          return i + 1
-              raise SystemExit("Unbalanced decoder block")
-
-          fn_end = block_end(s, start)
-          body = s[start:fn_end]
-          feed_token = "if (!inputEos) {"
-          output_token = "if (outIdx >= 0) {"
-          if body.count(feed_token) != 1 or body.count(output_token) != 1:
-              raise SystemExit("Decoder feed/output block anchors mismatch")
-
-          feed_start = body.index(feed_token)
-          feed_end = block_end(body, feed_start)
-          feed_block = body[feed_start:feed_end]
-          body = body[:feed_start] + body[feed_end:]
-
-          output_start = body.index(output_token)
-          output_end = block_end(body, output_start)
-          # Drain a ready output before submitting another compressed sample.
-          body = body[:output_end] + "\n            " + feed_block.strip() + body[output_end:]
-
-          s = s[:start] + body + s[fn_end:]
-          p.write_text(s)
-          print("Decoder now drains available output before feeding more compressed input.")
-          PY
-
       - name: Capture decoder queue state and buffer flow
         run: |
           python3 - <<'PY'
@@ -2082,123 +2034,6 @@ jobs:
           cpp.write_text(s)
           print("Pending decoder queue flush is now armed only when cancellation interrupts an active frame.")
           PY
-
-      - name: Explicitly flush decoder after playback pause
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-
-          nl = chr(10)
-          native = Path("app/src/main/java/com/cupcake/scrubengine/NativeScrubEngine.kt")
-          n = native.read_text()
-          decl = "    private external fun nativeUpdateLatestSerial(handle: Long, serial: Long)"
-          if n.count(decl) != 1:
-              raise SystemExit("Native serial declaration anchor mismatch")
-          n = n.replace(decl, decl + nl + "    private external fun nativeRequestDecoderFlush(handle: Long)", 1)
-
-          start = n.find("fun cancelInFlightFrame()")
-          end = n.find("private fun cancelPendingScrub()", start)
-          if start < 0 or end < 0:
-              raise SystemExit("Pause cancellation method not found")
-          block_start = n.rfind("    ", 0, start)
-          old_block = n[block_start:end]
-          new_block = (
-              "    fun cancelInFlightFrame() {" + nl +
-              "        cancelPendingScrub()" + nl +
-              "        synchronized(handleLock) {" + nl +
-              "            if (liveHandle != 0L) nativeRequestDecoderFlush(liveHandle)" + nl +
-              "        }" + nl +
-              "    }" + nl + nl +
-              "    "
-          )
-          n = n[:block_start] + new_block + n[end:]
-          native.write_text(n)
-
-          cpp = Path("app/src/main/cpp/scrub_engine.cpp")
-          s = cpp.read_text()
-          anchor = "JNIEXPORT void JNICALL" + nl + "Java_com_cupcake_scrubengine_NativeScrubEngine_nativeOnFrameAvailable"
-          if s.count(anchor) != 1:
-              raise SystemExit("JNI frame callback insertion anchor mismatch")
-          fn = (
-              "JNIEXPORT void JNICALL" + nl +
-              "Java_com_cupcake_scrubengine_NativeScrubEngine_nativeRequestDecoderFlush(JNIEnv*, jobject, jlong handle) {" + nl +
-              "    auto* eng = reinterpret_cast<NativeScrubEngine*>(handle);" + nl +
-              "    if (eng) eng->decoderFlushPending.store(true, std::memory_order_release);" + nl +
-              "}" + nl + nl
-          )
-          s = s.replace(anchor, fn + anchor, 1)
-          cpp.write_text(s)
-          print("Pause now explicitly arms one decoder flush for the next playback frame, even when pause occurs between native calls.")
-          PY
-
-      - name: Recreate MediaCodec after playback pause
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-
-          p = Path("app/src/main/cpp/scrub_engine.cpp")
-          s = p.read_text()
-          old = """        const int64_t resumeTarget = std::max<int64_t>(0, eng->lastPtsUs + eng->frameDeltaUs);
-                  AMediaExtractor_seekTo(eng->extractor, resumeTarget, AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC);
-                  AMediaCodec_flush(eng->codec);
-                  eng->inputEos = false;
-                  eng->outputEos = false;
-                  eng->lastPlayWallUs = 0;
-              }"""
-          new = """        const int64_t resumeTarget = std::max<int64_t>(0, eng->lastPtsUs + eng->frameDeltaUs);
-                  AMediaExtractor_seekTo(eng->extractor, resumeTarget, AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC);
-
-                  // A flush can leave a surface decoder with stale outstanding buffers
-                  // after a long pause. Recreate the codec against the same output surface.
-                  if (eng->codec) {
-                      AMediaCodec_stop(eng->codec);
-                      AMediaCodec_delete(eng->codec);
-                      eng->codec = nullptr;
-                  }
-
-                  AMediaFormat* resumeFormat = AMediaExtractor_getTrackFormat(eng->extractor, eng->videoTrackIndex);
-                  const char* resumeMime = nullptr;
-                  bool resumeReady = false;
-                  if (resumeFormat) {
-                      // Keep the recreated decoder on the same real-time settings as the initial decoder.
-                      AMediaFormat_setInt32(resumeFormat, "operating-rate", 60);
-                      AMediaFormat_setInt32(resumeFormat, "priority", 0);
-                  }
-                  if (resumeFormat &&
-                      AMediaFormat_getString(resumeFormat, AMEDIAFORMAT_KEY_MIME, &resumeMime) &&
-                      resumeMime) {
-                      eng->codec = AMediaCodec_createDecoderByType(resumeMime);
-                      if (eng->codec &&
-                          AMediaCodec_configure(eng->codec, resumeFormat, eng->decoderWindow, nullptr, 0) == AMEDIA_OK &&
-                          AMediaCodec_start(eng->codec) == AMEDIA_OK) {
-                          resumeReady = true;
-                      }
-                  }
-                  if (resumeFormat) AMediaFormat_delete(resumeFormat);
-                  if (!resumeReady) {
-                      if (eng->codec) {
-                          AMediaCodec_delete(eng->codec);
-                          eng->codec = nullptr;
-                      }
-                      return JNI_FALSE;
-                  }
-
-                  eng->inputEos = false;
-                  eng->outputEos = false;
-                  eng->lastPlayWallUs = 0;
-              }"""
-          if s.count(old) != 1:
-              raise SystemExit("Pause decoder flush block anchor mismatch")
-          s = s.replace(old, new, 1)
-          p.write_text(s)
-          print("Pause recovery now recreates MediaCodec and reattaches the existing decoder output surface after seeking.")
-          PY
-
-          echo "Validate pause decoder recreation:"
-          grep -q 'AMediaCodec_createDecoderByType(resumeMime)' app/src/main/cpp/scrub_engine.cpp
-          grep -q 'AMediaCodec_configure(eng->codec, resumeFormat, eng->decoderWindow' app/src/main/cpp/scrub_engine.cpp
-          echo "Pause decoder recreation validated."
-
 
       - name: Instrument decoder pause recovery outcomes
         run: |
@@ -3555,6 +3390,21 @@ jobs:
           grep -q 'AMediaCodec_dequeueInputBuffer(codec, 0)' app/src/main/cpp/scrub_engine.cpp
           grep -q 'AMediaCodec_dequeueOutputBuffer(codec, &info, 0)' app/src/main/cpp/scrub_engine.cpp
           echo "Output-first decoder flow validated."
+
+      - name: Commit generated source files to branch
+        if: github.event_name != 'pull_request'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add app/src/
+          if git diff --cached --quiet; then
+            echo "No generated source changes to commit."
+          else
+            git commit -m "Consolidate generated Android sources [skip ci]"
+            git push origin HEAD:refactor/native-source-and-playback
+          fi
 
       - name: Build debug APK
         run: |
