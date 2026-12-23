@@ -1495,14 +1495,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showDiagnosticDialog(fromExport: Boolean) {
-        val report = diagnostics.buildReport(
+        var presentationDiag: LongArray? = null
+        fun currentReport(): String = diagnostics.buildReport(
             clips = clips,
             overlays = overlays,
             forcedMode = forcedMode,
             splitCount = splitCount,
             playheadMs = playheadMs,
-            totalDurationMs = totalDurationMs()
+            totalDurationMs = totalDurationMs(),
+            presentationDiag = presentationDiag
         )
+        val report = currentReport()
 
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1567,9 +1570,12 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener {
                 diagnostics.reset()
                 updateDiagDot()
-                reportView.text = diagnostics.buildReport(
-                    clips, overlays, forcedMode, splitCount, playheadMs, totalDurationMs()
-                )
+                presentationDiag = null
+                reportView.text = currentReport()
+                engine?.getPresentationDiagnostics { snapshot ->
+                    presentationDiag = snapshot
+                    if (dlg.isShowing) reportView.text = currentReport()
+                }
                 Toast.makeText(this@MainActivity, "Log diagnostik direset", Toast.LENGTH_SHORT).show()
             }
         }
@@ -1608,6 +1614,10 @@ class MainActivity : AppCompatActivity() {
         btnRow.addView(btnClose)
         container.addView(btnRow)
         dlg.show()
+        engine?.getPresentationDiagnostics { snapshot ->
+            presentationDiag = snapshot
+            if (dlg.isShowing) reportView.text = currentReport()
+        }
     }
 
     // ==================== UI SYNC HELPERS ====================
@@ -2303,7 +2313,8 @@ class MainActivity : AppCompatActivity() {
             forcedMode: ScrubMode?,
             splitCount: Int,
             playheadMs: Long,
-            totalDurationMs: Long
+            totalDurationMs: Long,
+            presentationDiag: LongArray? = null
         ): String {
             val snap = synchronized(lock) { events.toList() }
             val pipelineSnap = synchronized(pipelineEvents) { pipelineEvents.toList() }
@@ -2336,6 +2347,18 @@ class MainActivity : AppCompatActivity() {
                 "PLAY_FRAME",
                 "CLIP_SWITCH"
             )
+            sb.appendLine("[EGL / GL PRESENTATION OWNER]")
+            if (presentationDiag == null) {
+                sb.appendLine("  Snapshot native: belum tersedia (engine belum siap / sedang ditutup).")
+            } else {
+                val d = presentationDiag
+                sb.appendLine("  GL owner initialized: ${d[0] != 0L} | owner thread hash: ${d[1]}")
+                sb.appendLine("  GL_THREAD_VIOLATION: ${d[2]}")
+                sb.appendLine("  Ready age: last=${d[3]}us max=${d[4]}us")
+                sb.appendLine("  Present duration (render + swap): last=${d[5]}us max=${d[6]}us")
+                sb.appendLine("  Native presented frames: ${d[7]}")
+            }
+            sb.appendLine()
             sb.appendLine("[PLAYBACK PIPELINE STAGES]")
             if (pipelineSnap.isEmpty()) {
                 sb.appendLine("  Belum ada data pipeline playback.")
