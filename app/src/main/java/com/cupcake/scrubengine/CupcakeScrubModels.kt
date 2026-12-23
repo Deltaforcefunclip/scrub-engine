@@ -81,7 +81,11 @@ data class FrameStepResult(
     val decoderResumeTargetUs: Long = -1L,
     val decoderResumeFirstOutputPtsUs: Long = -1L,
     val presentedAtNs: Long = 0L,
-    val decodedFrames: Int = 0
+    val decodedFrames: Int = 0,
+    val playbackReadyDepth: Int = 0,
+    val playbackQueueUnderflows: Long = 0L,
+    val playbackPreparedFrames: Long = 0L,
+    val playbackPresentedFrames: Long = 0L
 )
 
 data class TimelineClip(
