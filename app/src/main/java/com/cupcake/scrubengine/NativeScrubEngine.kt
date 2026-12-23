@@ -331,6 +331,7 @@ class NativeScrubEngine : CupcakeScrubEngine {
         direction: Int,
         fallbackSourceMs: Long,
         onClipInfo: ((VideoClipInfo) -> Unit)?,
+        onWorkerComplete: ((FrameStepResult) -> Unit)?,
         onResult: (FrameStepResult) -> Unit
     ) {
         // PLAY_FRAME requests are serialized by the worker. Do not bump the
@@ -380,12 +381,14 @@ class NativeScrubEngine : CupcakeScrubEngine {
                     presentedAtNs = stepStatsBuffer[31],
                     decodedFrames = stepStatsBuffer[32].toInt()
                 )
+                onWorkerComplete?.invoke(res)
                 mainHandler.post { onResult(res) }
                 return@execute
             }
 
             if (activeClipId.isEmpty() || workerSurface == null) {
                 val empty = FrameStepResult(sourceKey, direction, false, -1L, 0f, false, false, 0)
+                onWorkerComplete?.invoke(empty)
                 mainHandler.post { onResult(empty) }
                 return@execute
             }
@@ -433,13 +436,16 @@ class NativeScrubEngine : CupcakeScrubEngine {
                 presentedAtNs = stepStatsBuffer[31],
                 decodedFrames = stepStatsBuffer[32].toInt()
             )
+            val workerResult = res.copy(
+                workerQueueMs = workerQueueMs,
+                nativeWallMs = nativeWallMs
+            )
+            // Release the playback scheduler from the decoder worker, not from
+            // the main-thread UI callback. UI work can now lag without stalling decode.
+            onWorkerComplete?.invoke(workerResult)
             mainHandler.post {
                 val callbackWaitMs = (System.nanoTime() - postNs) / 1_000_000f
-                onResult(res.copy(
-                    workerQueueMs = workerQueueMs,
-                    nativeWallMs = nativeWallMs,
-                    mainCallbackWaitMs = callbackWaitMs
-                ))
+                onResult(workerResult.copy(mainCallbackWaitMs = callbackWaitMs))
             }
         }
     }
