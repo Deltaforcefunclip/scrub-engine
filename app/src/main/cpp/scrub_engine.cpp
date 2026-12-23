@@ -143,7 +143,6 @@ public:
     std::atomic<int64_t> latestSerial{0};
     std::atomic<int64_t> activeStepSerial{-1};
     std::atomic<bool> stepInFlight{false};
-    std::atomic<bool> decoderFlushPending{false};
     std::mutex frameMutex;
     std::atomic<int> framesAvailable{0};
 
@@ -707,10 +706,9 @@ JNIEXPORT void JNICALL
 Java_com_cupcake_scrubengine_NativeScrubEngine_nativeUpdateLatestSerial(JNIEnv*, jobject, jlong handle, jlong serial) {
     auto* eng = reinterpret_cast<NativeScrubEngine*>(handle);
     if (eng) {
-        if (eng->stepInFlight.load(std::memory_order_acquire) &&
-            eng->activeStepSerial.load(std::memory_order_relaxed) != serial) {
-            eng->decoderFlushPending.store(true, std::memory_order_release);
-        }
+        // Cancellation invalidates stale work and resets playback pacing only.
+        // Explicit seeks flush through nativeScrubTo(forceFlush).
+        eng->lastPlayWallUs = 0;
         eng->latestSerial.store(serial, std::memory_order_release);
     }
 }
@@ -802,13 +800,12 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeStepFrame(
 
     // Mode Play cepat: direction == 2 berarti maju TANPA copy FBO ke cache!
     bool fastPlay = (direction == 3);
-    if (eng->decoderFlushPending.exchange(false, std::memory_order_acq_rel)) {
-        const int64_t resumeTarget = std::max<int64_t>(0, eng->lastPtsUs + eng->frameDeltaUs);
-        // Resume continues from the decoder's existing position and queue.
-        // Seeking/flushing is reserved for an explicit user position change.
-        eng->lastPlayWallUs = 0;
-        eng->resumeCatchupPending = (direction == 3);
-        eng->resumeCatchupTargetUs = resumeTarget;
+    if (fastPlay && eng->lastPlayWallUs <= 0 && !eng->resumeCatchupPending) {
+        eng->resumeCatchupPending = true;
+        eng->resumeCatchupTargetUs = std::max<int64_t>(0, eng->lastPtsUs + eng->frameDeltaUs);
+        ++eng->diagResumeAttempts;
+        eng->diagResumeTargetUs = eng->resumeCatchupTargetUs;
+        eng->diagResumeFirstOutputPtsUs = -1;
     }
     int dir = fastPlay ? 1 : direction;
 
@@ -973,7 +970,10 @@ stats[19] = eng->diagInputStatus;
         if (ok) {
             pts = candidatePts;
             decodedFrames = 1;
-            if (resumeCatchup) eng->resumeCatchupPending = false;
+            if (resumeCatchup) {
+                eng->resumeCatchupPending = false;
+                ++eng->diagResumeSuccess;
+            }
         }
                 if (ok) eng->lastPlayWallUs = tickUs;
     } else {
