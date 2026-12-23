@@ -1139,7 +1139,7 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
             bool frameEos = false;
             const bool gotFrame = eng->decodeNextFrame(
                 env, false, &decodedPts, &frameEos, false, cacheFromUs,
-                targetUs, 64, 1000, 45000, true);
+                -1, 64, 1000, 45000, true);
             eos = eos || frameEos;
             if (!gotFrame) break;
             ++decodedFrames;
