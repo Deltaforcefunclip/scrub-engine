@@ -2775,6 +2775,9 @@ stage("Main callback wait", pipelineSnap.map { it.callbackWaitMs })
         private fun finishFling() {
             removeCallbacks(flingRunnable)
             if (!scroller.isFinished) scroller.abortAnimation()
+            // Read the settled OverScroller coordinate after abort/finish so
+            // the final exact request cannot lag one animation tick behind.
+            playheadMs = (scroller.currX / pxPerMs).coerceIn(0f, totalDurationMs.toFloat())
             isFlinging = false
             val finalMs = playheadMs.toLong().coerceIn(0L, totalDurationMs)
             lastEmittedMs = finalMs
