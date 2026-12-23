@@ -1259,7 +1259,7 @@ class MainActivity : AppCompatActivity() {
       val updateHud = hudNow - lastPlaybackHudUpdateWallMs >= 33L || endClip
       if (updateHud) {
           lastPlaybackHudUpdateWallMs = hudNow
-          liveHud.text = "PLAY ${"%.1f".format(res.decodeMs)}ms • READY ${res.playbackReadyDepth} • UNDER ${res.playbackQueueUnderflows}"
+          liveHud.text = "PLAY ${"%.1f".format(res.decodeMs)}ms • READY ${res.playbackReadyDepth} • UNDER ${res.playbackQueueUnderflows} • PREP ${res.playbackPreparedFrames} • OUT ${res.playbackPresentedFrames}"
       }
 
                 diagnostics.recordPipeline(
