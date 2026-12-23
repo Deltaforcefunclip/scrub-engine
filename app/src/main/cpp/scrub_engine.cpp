@@ -1004,14 +1004,6 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
         stats[1] = nowUs() - t0;
         stats[7] = 1; // cacheHit
         stats[8] = (jlong)eng->frameCache.size();
-        // A cache presentation moves the visible playhead without moving the
-        // MediaCodec/Extractor cursor. Playback must resync before consuming
-        // another decoded frame, otherwise the first PLAY_FRAME can flash a
-        // stale frame from the previous decoder position.
-        eng->needsResync = true;
-        eng->resyncTargetUs = cachedPts >= 0 ? cachedPts : targetUs;
-        LOGI("SCRUB_CACHE_TO_PLAY_RESYNC targetUs=%lld cachedPtsUs=%lld lastPtsUs=%lld",
-             (long long)targetUs, (long long)cachedPts, (long long)eng->lastPtsUs);
         env->SetLongArrayRegion(outStats, 0, 9, stats);
         return JNI_TRUE;
     }
@@ -1138,22 +1130,6 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeStepFrame(
         ++eng->diagResumeAttempts;
         eng->diagResumeTargetUs = eng->resumeCatchupTargetUs;
         eng->diagResumeFirstOutputPtsUs = -1;
-    }
-    // Cache-based scrubbing changes the displayed PTS but intentionally does
-    // not move the decoder. Reposition the codec to the first frame after the
-    // visible scrub position before priming the playback queue.
-    if (fastPlay && eng->resumeCatchupPending && eng->needsResync) {
-        const int64_t resumeTargetUs = std::max<int64_t>(
-            0, eng->resumeCatchupTargetUs >= 0
-                ? eng->resumeCatchupTargetUs
-                : eng->lastPtsUs + std::max<int64_t>(33333, eng->frameDeltaUs));
-        AMediaExtractor_seekTo(eng->extractor, resumeTargetUs, AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC);
-        AMediaCodec_flush(eng->codec);
-        eng->inputEos = false;
-        eng->outputEos = false;
-        eng->needsResync = false;
-        LOGI("SCRUB_TO_PLAY_RESYNC targetUs=%lld lastPtsUs=%lld",
-             (long long)resumeTargetUs, (long long)eng->lastPtsUs);
     }
     int dir = fastPlay ? 1 : direction;
 
