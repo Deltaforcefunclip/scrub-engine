@@ -2857,14 +2857,7 @@ jobs:
           target = "        const int64_t resumeTarget = std::max<int64_t>(0, eng->lastPtsUs + eng->frameDeltaUs);"
           if c.count(target) != 1:
               raise SystemExit("Resume recovery start anchor mismatch")
-          c = c.replace(target, target + "\n        const int64_t resumeRecoveryStartUs = nowUs();\n        eng->diagResumeStartWallUs = nowUs();\n        eng->diagResumeFirstOutputCostUs = -1;", 1)
-
-          seek_cost = "        const int64_t resumeSeekCostUs = nowUs() - resumeSeekStartUs;"
-          flush_cost = "        const int64_t resumeFlushCostUs = nowUs() - resumeFlushStartUs;"
-          if c.count(seek_cost) != 1 or c.count(flush_cost) != 1:
-              raise SystemExit("Existing resume seek/flush timing anchors mismatch")
-          c = c.replace(seek_cost, seek_cost + "\n        eng->diagResumeSeekCostUs = resumeSeekCostUs;", 1)
-          c = c.replace(flush_cost, flush_cost + "\n        eng->diagResumeFlushCostUs = resumeFlushCostUs;", 1)
+          c = c.replace(target, target + "\n        const int64_t resumeRecoveryStartUs = nowUs();\n        eng->diagResumeStartWallUs = nowUs();\n        eng->diagResumeSeekCostUs = 0; // Resume preserves the existing extractor position.\n        eng->diagResumeFlushCostUs = 0; // Resume preserves the existing decoder queue.\n        eng->diagResumeFirstOutputCostUs = -1;", 1)
 
           completion = "        eng->resumeCatchupTargetUs = resumeTarget;"
           if c.count(completion) != 1:
