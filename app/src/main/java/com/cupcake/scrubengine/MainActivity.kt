@@ -106,10 +106,15 @@ class MainActivity : AppCompatActivity() {
             override fun doFrame(frameTimeNs: Long) {
                 if (!isPlaying) return
                 if (nextPlaybackFrameDeadlineNs == 0L) nextPlaybackFrameDeadlineNs = frameTimeNs
-                if (frameTimeNs >= nextPlaybackFrameDeadlineNs) {
+                if (frameTimeNs >= nextPlaybackFrameDeadlineNs &&
+                    !playbackRequestInFlight && !playbackRetryPending) {
+                    // Keep the deadline phase-locked to the original start time.
+                    // If the decoder worker is busy, do not discard this deadline:
+                    // request on the first available vsync instead of waiting a
+                    // further 33ms and creating an avoidable 66ms request gap.
+                    runNextPlayFrame()
                     do { nextPlaybackFrameDeadlineNs += 33_333_333L }
                     while (nextPlaybackFrameDeadlineNs <= frameTimeNs)
-                    if (!playbackRequestInFlight && !playbackRetryPending) runNextPlayFrame()
                 }
                 if (isPlaying) Choreographer.getInstance().postFrameCallback(this)
             }
@@ -2390,7 +2395,7 @@ stage("Main callback wait", pipelineSnap.map { it.callbackWaitMs })
                 )
             }
             sb.appendLine("[PLAYBACK READY QUEUE]")
-            sb.appendLine("  depth=${queueSnapshot.depth} max=${queueSnapshot.maxDepth}/2 | underflow=${queueSnapshot.underflows} | prepared=${queueSnapshot.prepared} | presented=${queueSnapshot.presented}")
+            sb.appendLine("  depth=${queueSnapshot.depth} max=${queueSnapshot.maxDepth}/3 | underflow=${queueSnapshot.underflows} | prepared=${queueSnapshot.prepared} | presented=${queueSnapshot.presented}")
             sb.appendLine()
 
             val traceSnapshot = synchronized(lock) {
