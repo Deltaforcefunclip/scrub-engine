@@ -55,6 +55,36 @@ Commit `38b0214e4bde7fd9940a23af92fc07070aaf9d0e` menambahkan instrumentasi obse
 
 Tahap A baru dianggap lolos setelah GitHub Actions berhasil dan pengujian perangkat menunjukkan tidak ada pelanggaran owner-thread atau regresi. Instrumentasi ini belum memisahkan thread presentasi.
 
+## Validasi perangkat — Build #323
+
+Hasil perangkat INFINIX X6873 (Android 16, arm64-v8a):
+
+- GL owner initialized: true.
+- `GL_THREAD_VIOLATION=0`: seluruh jalur GL yang terinstrumentasi tetap berjalan pada owner thread yang sama.
+- FPS aktif 29,60; interval presentasi rata-rata 33,8 ms; playback speed 1,04x.
+- Ready queue stabil pada depth 3/3, underflow 0.
+- Present duration terakhir 3,475 ms dan maksimum 9,781 ms.
+- Ready age terakhir 81,559 ms dan maksimum 119,910 ms.
+
+Interpretasi: durasi render + swap relatif singkat. Ready age mengukur waktu sejak texture siap dimasukkan ke antrean sampai dipresentasikan, sehingga nilainya juga mencakup waktu tunggu frame di ready queue (depth maksimum 3); angka ini bukan durasi render. Nilai maksimum mendekati 120 ms perlu dibandingkan lagi setelah perubahan arsitektur, tetapi tidak menunjukkan pelanggaran owner thread.
+
+Resume pada dua sesi menghasilkan first frame 70,0 ms dan 97,6 ms. Ini masih berfungsi, tetapi lebih lambat daripada hasil #319 (49,9 ms), jadi resume harus menjadi salah satu gerbang regresi pada eksperimen berikutnya.
+
+## Audit batas Stage B
+
+Ready queue saat ini berisi texture 2D yang dibuat setelah OES SurfaceTexture disalin oleh decoder/EGL owner. Ini adalah batas pemisahan yang paling aman untuk diuji: decoder thread tetap memiliki SurfaceTexture, OES texture, updateTexImage, dan proses copy; calon presentation thread hanya boleh memakai texture 2D yang sudah siap melalui EGL context kedua yang berbagi resource.
+
+Sebelum mengaktifkan pemisahan thread, implementasi harus menyediakan:
+- EGL context kedua dengan share context yang eksplisit.
+- EGL window surface yang dibuat, dipakai, dan dihancurkan hanya oleh presentation thread.
+- Sinkronisasi producer/consumer dan fence agar texture tidak dibaca sebelum copy selesai.
+- Queue/mailbox terbatas, urutan PTS tetap, serta kebijakan pembatalan berdasarkan serial.
+- Pemilikan dan pelepasan texture yang jelas; decoder thread tidak boleh menghapus texture saat sedang dipakai presentation thread.
+- Stop/join presentation thread sebelum detach, clip switch yang mengubah resource, dan destroy EGL.
+- Fallback/rollback ke jalur tunggal jika context sharing, fence, atau lifecycle gagal.
+
+Jangan memindahkan `updateTexImage()` ke presentation thread. Jangan menjalankan dua thread pada EGL context yang sama. Jangan menghapus ready queue lama sampai jalur baru lulus tes perangkat.
+
 ## Tahap A — snapshot diagnostik ke laporan aplikasi
 
 Snapshot native kini diambil melalui `CupcakeNativeScrubWorker`, bukan dengan membaca field native langsung dari UI thread. Laporan diagnostik menampilkan:
