@@ -513,6 +513,7 @@ public:
     }
 
     void updateSurfaceTextureMatrix(JNIEnv* env) {
+        verifyGlOwner("updateSurfaceTextureMatrix");
         if (!surfaceTextureObj || !midGetTransformMatrix) return;
         jfloatArray matrix = surfaceTexMatrixArray;
         if (!matrix) return;
@@ -586,6 +587,7 @@ public:
                bool present = true, int64_t cacheFromUs = -1,
                int64_t presentAtOrAfterUs = -1, int maxPolls = 250,
                int64_t inputWaitUs = 2000, int64_t budgetUs = 0) {
+    verifyGlOwner("decodeNextFrame");
     if (!codec || !extractor) return false;
     const int64_t entrySerial = activeStepSerial.load(std::memory_order_acquire);
     if (entrySerial >= 0 && latestSerial.load(std::memory_order_acquire) != entrySerial) return false;
@@ -814,6 +816,7 @@ JNIEXPORT void JNICALL
 Java_com_cupcake_scrubengine_NativeScrubEngine_nativeDetachSurface(JNIEnv*, jobject, jlong handle) {
     auto* eng = reinterpret_cast<NativeScrubEngine*>(handle);
     if (!eng) return;
+    eng->verifyGlOwner("nativeDetachSurface");
     // Release queued GL textures while the decoder's EGL context is still current.
     eng->clearPlaybackReadyQueue();
     if (eng->eglDisplay != EGL_NO_DISPLAY && eng->eglSurface != EGL_NO_SURFACE) {
