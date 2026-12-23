@@ -122,7 +122,7 @@ class MainActivity : AppCompatActivity() {
     private val stepRunnable = Runnable { runNextHoldStep() }
     private val playRunnable = Runnable {
         playbackRetryPending = false
-        runNextPlayFrame()
+        runNextPlayFrame(isRetry = true)
     }
 
     // UI refs
@@ -1164,7 +1164,7 @@ class MainActivity : AppCompatActivity() {
         btnPlay.setIconType(IconView.Type.PLAY)
     }
 
-    private fun runNextPlayFrame() {
+    private fun runNextPlayFrame(isRetry: Boolean = false) {
         diagnostics.tracePlayLoopEntry()
         if (!isPlaying || playbackRequestInFlight || playbackRetryPending) return
         val eng = engine ?: return stopPlayback()
@@ -1187,7 +1187,7 @@ class MainActivity : AppCompatActivity() {
 
         val activePl = pl
         playbackRequestInFlight = true
-        diagnostics.recordPlayRequest(System.nanoTime())
+        if (!isRetry) diagnostics.recordPlayRequest(System.nanoTime())
 
         playbackAudio.play(activePl.clip.sourceKey, activePl.clip.uri, fallbackSourceMs)
         val stepStartWall = SystemClock.elapsedRealtime()
@@ -1207,6 +1207,8 @@ class MainActivity : AppCompatActivity() {
                 // A single non-blocking decoder poll may only feed input and have
                 // no output ready yet. Retry asynchronously instead of stopping.
                 if (!res.success && !res.isEos && res.renderedPtsMs < 0L) {
+                    diagnostics.tracePlayPendingRetry()
+                    playbackPendingRetries++
                     schedulePlaybackRetry()
                     return@stepFrameInClip
                 }
@@ -1229,7 +1231,7 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 if (outSourceMs >= 0L) {
-                    if (res.presentedAtNs > 0L) diagnostics.recordPresentedFrame(res.presentedAtNs)
+                    if (res.presentedAtNs > 0L) diagnostics.recordPresentedFrame(res.presentedAtNs, res.decodedFrames)
                     diagnostics.recordPlaybackFrame(System.nanoTime(), res.workerQueueMs, res.nativeWallMs, res.decodeMs, res.mainCallbackWaitMs, res.decoderInputWaitMs, res.decoderOutputWaitMs, res.decoderReleaseMs, res.decoderRenderMs, res.decoderInputBufferMs, res.decoderSampleReadMs, res.decoderQueueInputMs, res.decoderExtractorAdvanceMs)
                     val mapped = (activePl.timelineStartMs + (outSourceMs - activePl.clip.sourceInMs))
                         .coerceIn(activePl.timelineStartMs, activePl.timelineEndMs)
@@ -1238,10 +1240,12 @@ class MainActivity : AppCompatActivity() {
                     val uiNow = SystemClock.elapsedRealtime()
                     // Keep native frame presentation per-frame; throttle only UI bookkeeping.
                     if (uiNow - lastPlaybackUiUpdateWallMs >= 33L || endClip) {
+                        val uiStartNs = System.nanoTime()
                         timelineView.setPlayheadMs(mapped)
                         updateTimecode(mapped)
                         updateOverlayPreview(mapped)
-                                lastPlaybackUiUpdateWallMs = uiNow
+                        diagnostics.recordPlaybackUiUpdate((System.nanoTime() - uiStartNs) / 1_000_000f)
+                        lastPlaybackUiUpdateWallMs = uiNow
                     }
                 }
                 val hudNow = SystemClock.elapsedRealtime()
@@ -1948,6 +1952,15 @@ class MainActivity : AppCompatActivity() {
         )
 
         private val lock = Any()
+        private data class PlaybackTimingSnapshot(
+            val control: String,
+            val requestIntervalsMs: List<Float>,
+            val presentedFrames: Long,
+            val presentationIntervalsMs: List<Float>,
+            val uiUpdateDurationsMs: List<Float>,
+            val decodedFramesPerPresentation: List<Int>
+        )
+
         private data class PipelineEvent(
             val queueMs: Float,
             val nativeWallMs: Float,
@@ -2077,6 +2090,8 @@ class MainActivity : AppCompatActivity() {
         private var presentedFrameCount = 0L
         private val playRequestIntervalsMs = ArrayList<Float>(400)
         private val presentedIntervalsMs = ArrayList<Float>(400)
+        private val uiUpdateDurationsMs = ArrayList<Float>(400)
+        private val decodedFramesPerPresentation = ArrayList<Int>(400)
 
         fun eventCount(): Int = synchronized(lock) { events.size }
 
@@ -2090,7 +2105,14 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        fun recordPresentedFrame(presentedAtNs: Long) {
+        fun recordPlaybackUiUpdate(durationMs: Float) {
+            synchronized(lock) {
+                if (uiUpdateDurationsMs.size >= 400) uiUpdateDurationsMs.removeAt(0)
+                uiUpdateDurationsMs.add(durationMs)
+            }
+        }
+
+        fun recordPresentedFrame(presentedAtNs: Long, decodedFrames: Int) {
             synchronized(lock) {
                 if (lastPresentedNs > 0L && presentedAtNs > lastPresentedNs) {
                     if (presentedIntervalsMs.size >= 400) presentedIntervalsMs.removeAt(0)
@@ -2099,6 +2121,8 @@ class MainActivity : AppCompatActivity() {
                 if (presentedAtNs > lastPresentedNs) {
                     lastPresentedNs = presentedAtNs
                     presentedFrameCount++
+                    if (decodedFramesPerPresentation.size >= 400) decodedFramesPerPresentation.removeAt(0)
+                    decodedFramesPerPresentation.add(decodedFrames)
                 }
             }
         }
@@ -2121,6 +2145,8 @@ class MainActivity : AppCompatActivity() {
                 presentedFrameCount = 0L
                 playRequestIntervalsMs.clear()
                 presentedIntervalsMs.clear()
+                uiUpdateDurationsMs.clear()
+                decodedFramesPerPresentation.clear()
             }
             synchronized(pipelineEvents) { pipelineEvents.clear() }
             synchronized(pauseEvents) { pauseEvents.clear(); activePause = null }
@@ -2312,13 +2338,16 @@ stage("Main callback wait", pipelineSnap.map { it.callbackWaitMs })
             sb.appendLine()
 
             val traceSnapshot = synchronized(lock) {
-                Triple(
+                PlaybackTimingSnapshot(
                     "loop=$playLoopEntries request=$playStepRequests callback=$playStepCallbacks retry=$playPendingRetries stopped=$playStoppedCallbacks",
                     playRequestIntervalsMs.toList(),
-                    Pair(presentedFrameCount, presentedIntervalsMs.toList())
+                    presentedFrameCount,
+                    presentedIntervalsMs.toList(),
+                    uiUpdateDurationsMs.toList(),
+                    decodedFramesPerPresentation.toList()
                 )
             }
-            sb.appendLine("  PLAY_FRAME control: ${traceSnapshot.first}")
+            sb.appendLine("  PLAY_FRAME control: ${traceSnapshot.control}")
             fun appendIntervalStats(label: String, values: List<Float>) {
                 if (values.isEmpty()) {
                     sb.appendLine("  $label: belum ada data")
@@ -2330,15 +2359,20 @@ stage("Main callback wait", pipelineSnap.map { it.callbackWaitMs })
                 }
             }
             sb.appendLine("[FRAME PACING & PRESENTATION]")
-            appendIntervalStats("Jarak request PLAY_FRAME", traceSnapshot.second)
-            val shownGaps = traceSnapshot.third.second
+            appendIntervalStats("Jarak request PLAY_FRAME", traceSnapshot.requestIntervalsMs)
+            appendIntervalStats("Durasi update UI utama", traceSnapshot.uiUpdateDurationsMs)
+            val shownGaps = traceSnapshot.presentationIntervalsMs
             if (shownGaps.isEmpty()) {
-                sb.appendLine("  Gambar tampil: ${traceSnapshot.third.first} | FPS aktual: belum ada data")
+                sb.appendLine("  Gambar tampil: ${traceSnapshot.presentedFrames} | FPS aktual: belum ada data")
             } else {
                 val avgGap = shownGaps.average()
                 val actualFps = if (avgGap > 0.0) 1000.0 / avgGap else 0.0
-                sb.appendLine("  Gambar tampil: ${traceSnapshot.third.first} | FPS aktual: ${"%.2f".format(actualFps)}")
+                sb.appendLine("  Gambar tampil: ${traceSnapshot.presentedFrames} | FPS aktual: ${"%.2f".format(actualFps)}")
                 appendIntervalStats("Jarak antar gambar", shownGaps)
+            }
+            if (traceSnapshot.decodedFramesPerPresentation.isNotEmpty()) {
+                val avgDecoded = traceSnapshot.decodedFramesPerPresentation.average()
+                sb.appendLine("  Frame decode per gambar tampil: ${"%.2f".format(avgDecoded)}")
             }
             sb.appendLine("[STATISTIK PERFORMA]")
             val warnings = mutableListOf<String>()

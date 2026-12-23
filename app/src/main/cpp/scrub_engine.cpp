@@ -919,7 +919,7 @@ stats[19] = eng->diagInputStatus;
     stats[28] = eng->diagResumeFailures;
     stats[29] = eng->diagResumeTargetUs;
     stats[30] = eng->diagResumeFirstOutputPtsUs;
-    env->SetLongArrayRegion(outStats, 0, 31, stats);
+    env->SetLongArrayRegion(outStats, 0, 33, stats);
         return ok ? JNI_TRUE : JNI_FALSE;
     }
 
@@ -951,7 +951,7 @@ stats[19] = eng->diagInputStatus;
     stats[28] = eng->diagResumeFailures;
     stats[29] = eng->diagResumeTargetUs;
     stats[30] = eng->diagResumeFirstOutputPtsUs;
-    env->SetLongArrayRegion(outStats, 0, 31, stats);
+    env->SetLongArrayRegion(outStats, 0, 33, stats);
         return JNI_TRUE;
     }
 
@@ -1043,7 +1043,7 @@ stats[19] = eng->diagInputStatus;
     stats[28] = eng->diagResumeFailures;
     stats[29] = eng->diagResumeTargetUs;
     stats[30] = eng->diagResumeFirstOutputPtsUs;
-    env->SetLongArrayRegion(outStats, 0, 31, stats);
+    env->SetLongArrayRegion(outStats, 0, 33, stats);
     return (ok || eos) ? JNI_TRUE : JNI_FALSE;
 }
 
