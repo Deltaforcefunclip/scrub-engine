@@ -1130,8 +1130,12 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
         // Finish the current bounded GOP walk even if a newer pointer serial
         // arrives, but decode into the texture cache only. A superseded request
         // never presents; the next request can reuse the frames just decoded.
-        const int64_t cacheFromUs = std::max<int64_t>(
-            0, targetUs - (int64_t)(eng->maxCacheFrames - 1) * eng->frameDeltaUs);
+        // The decoder may be several seconds behind a flick target after
+        // seeking to the preceding sync frame. Do not reject those useful
+        // intermediate outputs using a target-relative cache floor: doing so
+        // leaves the just-decoded preview frame uncached and makes every
+        // progressive render fail. The bounded cache itself evicts old frames.
+        const int64_t cacheFromUs = 0;
         bool decodeEos = false;
         int decodedFrames = 0;
         // Bound the WHOLE fast-flick request, not each individual output frame.
