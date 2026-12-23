@@ -1186,7 +1186,7 @@ class MainActivity : AppCompatActivity() {
                     diagnostics.tracePlayPendingRetry()
                     playbackPendingRetries++
                     if (playbackPendingRetries <= 90) {
-                        handler.postDelayed(playRunnable, 8L)
+                        handler.postDelayed(playRunnable, 2L)
                         return@stepFrameInClip
                     }
                 } else if (outSourceMs >= 0L) {
