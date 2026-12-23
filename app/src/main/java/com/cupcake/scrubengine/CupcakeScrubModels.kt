@@ -142,6 +142,7 @@ interface CupcakeScrubEngine {
         direction: Int,
         fallbackSourceMs: Long,
         onClipInfo: ((VideoClipInfo) -> Unit)? = null,
+        onWorkerComplete: ((FrameStepResult) -> Unit)? = null,
         onResult: (FrameStepResult) -> Unit
     )
     fun closeClip()
