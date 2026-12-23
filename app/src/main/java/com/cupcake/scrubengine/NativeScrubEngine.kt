@@ -79,6 +79,7 @@ class NativeScrubEngine : CupcakeScrubEngine {
         handle: Long, direction: Int, requestSerial: Long, outStats: LongArray
     ): Boolean
     private external fun nativeMarkNeedsResync(handle: Long, sourceUs: Long)
+    private external fun nativeGetPresentationDiagnostics(handle: Long, outStats: LongArray)
     private external fun nativeCloseClip(handle: Long)
     private external fun nativeDestroy(handle: Long)
 
@@ -458,6 +459,15 @@ class NativeScrubEngine : CupcakeScrubEngine {
                     onResult(workerResult.copy(mainCallbackWaitMs = callbackWaitMs))
                 }
             }
+        }
+    }
+
+    fun getPresentationDiagnostics(onResult: (LongArray?) -> Unit) {
+        worker.execute {
+            val result = if (nativeHandle != 0L) {
+                LongArray(8).also { nativeGetPresentationDiagnostics(nativeHandle, it) }
+            } else null
+            mainHandler.post { onResult(result) }
         }
     }
 
