@@ -1238,7 +1238,7 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 if (outSourceMs >= 0L) {
-                    if (res.presentedAtNs > 0L) diagnostics.recordPresentedFrame(res.presentedAtNs, res.decodedFrames)
+                    if (res.presentedAtNs > 0L) diagnostics.recordPresentedFrame(res.presentedAtNs, res.decodedFrames, outSourceMs)
                     diagnostics.recordPlaybackFrame(System.nanoTime(), res.workerQueueMs, res.nativeWallMs, res.decodeMs, res.mainCallbackWaitMs, res.decoderInputWaitMs, res.decoderOutputWaitMs, res.decoderReleaseMs, res.decoderRenderMs, res.decoderInputBufferMs, res.decoderSampleReadMs, res.decoderQueueInputMs, res.decoderExtractorAdvanceMs)
                     val mapped = (activePl.timelineStartMs + (outSourceMs - activePl.clip.sourceInMs))
                         .coerceIn(activePl.timelineStartMs, activePl.timelineEndMs)
@@ -1965,7 +1965,8 @@ class MainActivity : AppCompatActivity() {
             val presentedFrames: Long,
             val presentationIntervalsMs: List<Float>,
             val uiUpdateDurationsMs: List<Float>,
-            val decodedFramesPerPresentation: List<Int>
+            val decodedFramesPerPresentation: List<Int>,
+            val playbackSpeeds: List<Float>
         )
 
         private data class PipelineEvent(
@@ -2024,6 +2025,7 @@ class MainActivity : AppCompatActivity() {
                 if (activePause != null) return
                 val event = PauseEvent(nowNs)
                 activePause = event
+                synchronized(lock) { lastPresentedNs = 0L; lastPresentedPtsMs = -1L }
                 if (pauseEvents.size >= 100) pauseEvents.removeAt(0)
                 pauseEvents.add(event)
             }
@@ -2032,7 +2034,10 @@ class MainActivity : AppCompatActivity() {
         fun recordPlaybackResume(nowNs: Long) {
             synchronized(pauseEvents) {
                 val event = activePause ?: return
-                if (event.resumeNs == 0L) event.resumeNs = nowNs
+                if (event.resumeNs == 0L) {
+                    event.resumeNs = nowNs
+                    synchronized(lock) { lastPresentedNs = 0L; lastPresentedPtsMs = -1L }
+                }
             }
         }
 
@@ -2094,11 +2099,13 @@ class MainActivity : AppCompatActivity() {
         private var playStoppedCallbacks = 0L
         private var lastPlayRequestNs = 0L
         private var lastPresentedNs = 0L
+        private var lastPresentedPtsMs = -1L
         private var presentedFrameCount = 0L
         private val playRequestIntervalsMs = ArrayList<Float>(400)
         private val presentedIntervalsMs = ArrayList<Float>(400)
         private val uiUpdateDurationsMs = ArrayList<Float>(400)
         private val decodedFramesPerPresentation = ArrayList<Int>(400)
+        private val playbackSpeeds = ArrayList<Float>(400)
 
         fun eventCount(): Int = synchronized(lock) { events.size }
 
@@ -2119,14 +2126,20 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        fun recordPresentedFrame(presentedAtNs: Long, decodedFrames: Int) {
+        fun recordPresentedFrame(presentedAtNs: Long, decodedFrames: Int, ptsMs: Long) {
             synchronized(lock) {
                 if (lastPresentedNs > 0L && presentedAtNs > lastPresentedNs) {
+                    val wallMs = (presentedAtNs - lastPresentedNs) / 1_000_000f
                     if (presentedIntervalsMs.size >= 400) presentedIntervalsMs.removeAt(0)
-                    presentedIntervalsMs.add((presentedAtNs - lastPresentedNs) / 1_000_000f)
+                    presentedIntervalsMs.add(wallMs)
+                    if (lastPresentedPtsMs >= 0L && ptsMs > lastPresentedPtsMs && wallMs > 0f) {
+                        if (playbackSpeeds.size >= 400) playbackSpeeds.removeAt(0)
+                        playbackSpeeds.add((ptsMs - lastPresentedPtsMs) / wallMs)
+                    }
                 }
                 if (presentedAtNs > lastPresentedNs) {
                     lastPresentedNs = presentedAtNs
+                    lastPresentedPtsMs = ptsMs
                     presentedFrameCount++
                     if (decodedFramesPerPresentation.size >= 400) decodedFramesPerPresentation.removeAt(0)
                     decodedFramesPerPresentation.add(decodedFrames)
@@ -2149,11 +2162,13 @@ class MainActivity : AppCompatActivity() {
                 playStoppedCallbacks = 0L
                 lastPlayRequestNs = 0L
                 lastPresentedNs = 0L
+                lastPresentedPtsMs = -1L
                 presentedFrameCount = 0L
                 playRequestIntervalsMs.clear()
                 presentedIntervalsMs.clear()
                 uiUpdateDurationsMs.clear()
                 decodedFramesPerPresentation.clear()
+                playbackSpeeds.clear()
             }
             synchronized(pipelineEvents) { pipelineEvents.clear() }
             synchronized(pauseEvents) { pauseEvents.clear(); activePause = null }
@@ -2351,7 +2366,8 @@ stage("Main callback wait", pipelineSnap.map { it.callbackWaitMs })
                     presentedFrameCount,
                     presentedIntervalsMs.toList(),
                     uiUpdateDurationsMs.toList(),
-                    decodedFramesPerPresentation.toList()
+                    decodedFramesPerPresentation.toList(),
+                    playbackSpeeds.toList()
                 )
             }
             sb.appendLine("  PLAY_FRAME control: ${traceSnapshot.control}")
@@ -2374,8 +2390,10 @@ stage("Main callback wait", pipelineSnap.map { it.callbackWaitMs })
             } else {
                 val avgGap = shownGaps.average()
                 val actualFps = if (avgGap > 0.0) 1000.0 / avgGap else 0.0
-                sb.appendLine("  Gambar tampil: ${traceSnapshot.presentedFrames} | FPS aktual: ${"%.2f".format(actualFps)}")
-                appendIntervalStats("Jarak antar gambar", shownGaps)
+                sb.appendLine("  Gambar tampil: ${traceSnapshot.presentedFrames} | FPS aktif (tanpa jeda): ${"%.2f".format(actualFps)}")
+                appendIntervalStats("Jarak antar gambar aktif", shownGaps)
+                val avgSpeed = traceSnapshot.playbackSpeeds.takeIf { it.isNotEmpty() }?.average() ?: 0.0
+                sb.appendLine("  Kecepatan putar rata-rata: ${"%.2f".format(avgSpeed)}x")
             }
             if (traceSnapshot.decodedFramesPerPresentation.isNotEmpty()) {
                 val avgDecoded = traceSnapshot.decodedFramesPerPresentation.average()
@@ -2383,6 +2401,11 @@ stage("Main callback wait", pipelineSnap.map { it.callbackWaitMs })
             }
             sb.appendLine("[STATISTIK PERFORMA]")
             val warnings = mutableListOf<String>()
+            val activeFps = traceSnapshot.presentationIntervalsMs.takeIf { it.isNotEmpty() }
+                ?.let { 1000.0 / it.average() } ?: 0.0
+            if (traceSnapshot.presentationIntervalsMs.isNotEmpty() && activeFps < 28.0) {
+                warnings.add("FPS playback di bawah target 28 (${ "%.2f".format(activeFps) } FPS)")
+            }
 
             for (b in trackedBuckets) {
                 val list = snap.filter { it.bucket == b }
