@@ -965,8 +965,13 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
     int64_t t0 = nowUs();
     jlong stats[9] = {-1, 0, 0, 0, 0, 0, 0, 0, (jlong)eng->frameCache.size()};
 
+    const bool reverseTarget =
+        eng->lastPtsUs >= 0 && targetUs < eng->lastPtsUs - eng->frameDeltaUs;
     int64_t cachedPts = -1;
-    if (!forceFlush && eng->renderCachedFrame(targetUs, mode != MODE_FAST_SWIPE, &cachedPts)) {
+    // A cached source-PTS frame remains valid even when the caller requests a
+    // decoder flush; reverse drag should not throw away a usable texture.
+    if ((!forceFlush || reverseTarget) &&
+        eng->renderCachedFrame(targetUs, mode != MODE_FAST_SWIPE, &cachedPts)) {
         stats[0] = cachedPts;
         stats[1] = nowUs() - t0;
         stats[7] = 1; // cacheHit
@@ -980,14 +985,13 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
     // texture cache, then present only the newest requested target. The refill
     // may finish after a newer drag serial arrives; its cached frames remain
     // useful, but a superseded request must never present.
-    const bool reverseCacheMiss =
-        !forceFlush && !eng->needsResync && eng->lastPtsUs >= 0 &&
-        targetUs < eng->lastPtsUs - eng->frameDeltaUs;
+    const bool reverseCacheMiss = reverseTarget;
     if (reverseCacheMiss) {
         AMediaExtractor_seekTo(eng->extractor, targetUs, AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC);
         AMediaCodec_flush(eng->codec);
         eng->inputEos = false;
         eng->outputEos = false;
+        eng->needsResync = false;
         stats[2] = 1;
 
         const int64_t cacheFromUs = std::max<int64_t>(
