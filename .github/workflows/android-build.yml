@@ -3385,26 +3385,34 @@ jobs:
         run: |
           python3 - <<'PY'
           from pathlib import Path
-          import re
           p = Path("app/src/main/cpp/scrub_engine.cpp")
           s = p.read_text()
-          pattern = (
-              r"(Java_com_cupcake_scrubengine_NativeScrubEngine_nativeRequestDecoderFlush"
-              r"\\(JNIEnv\\*, jobject, jlong handle\\)\\s*\\{)"
-              r".*?"
-              r"(\\n\\s*\\})"
-          )
-          replacement = r"""\\1
+          signature = "Java_com_cupcake_scrubengine_NativeScrubEngine_nativeRequestDecoderFlush("
+          if s.count(signature) != 1:
+              raise SystemExit("Pause notification JNI signature mismatch")
+          start = s.index(signature)
+          brace = s.index("{", start)
+          depth = 0
+          close = -1
+          for i in range(brace, len(s)):
+              if s[i] == "{": depth += 1
+              elif s[i] == "}":
+                  depth -= 1
+                  if depth == 0:
+                      close = i
+                      break
+          if close < 0:
+              raise SystemExit("Pause notification JNI block is unbalanced")
+          body = """{
               auto* eng = reinterpret_cast<NativeScrubEngine*>(handle);
               if (eng) {
                   // Reset pacing after every pause, but preserve an idle codec.
                   // nativeUpdateLatestSerial requests a flush only if an active
                   // native frame was cancelled while it was in flight.
                   eng->lastPlayWallUs = 0;
-              }\\2"""
-          s, count = re.subn(pattern, replacement, s, count=1, flags=re.S)
-          if count != 1:
-              raise SystemExit("Pause notification JNI function was not uniquely found")
+              }
+          }"""
+          s = s[:brace] + body + s[close + 1:]
           p.write_text(s)
           print("Idle pause now preserves decoder state; only an interrupted native frame triggers flush recovery.")
           PY
