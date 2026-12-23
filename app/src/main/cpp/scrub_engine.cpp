@@ -229,6 +229,15 @@ public:
     bool resumeNeedsResync = false;
     int64_t resyncTargetUs = 0;
 
+    // Preserve forward GOP progress when a fast-flick target cannot be reached
+    // within one bounded decode slice. A later target in the same direction can
+    // continue from the real extractor/codec cursor instead of flushing to the
+    // same sync sample again.
+    bool scrubForwardSeekPending = false;
+    int64_t scrubForwardSeekTargetUs = -1;
+    int32_t scrubForwardQueuedAtLastCall = 0;
+    int32_t scrubForwardDequeuedAtLastCall = 0;
+
     void verifyGlOwner(const char* operation) {
         if (!glOwnerThreadSet) return;
         const std::thread::id currentThread = std::this_thread::get_id();
@@ -1077,7 +1086,15 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
         return presented ? JNI_TRUE : JNI_FALSE;
     }
 
-    bool doFlush = forceFlush || eng->needsResync || (targetUs - eng->lastPtsUs > 1500000);
+    const bool forwardSeekProgressed =
+        eng->scrubForwardSeekPending &&
+        targetUs >= eng->scrubForwardSeekTargetUs &&
+        (eng->diagQueuedBuffers > eng->scrubForwardQueuedAtLastCall ||
+         eng->diagDequeuedBuffers > eng->scrubForwardDequeuedAtLastCall);
+    const bool continueForwardSeek = forwardSeekProgressed && !reverseTarget;
+    bool doFlush = !continueForwardSeek &&
+        (forceFlush || eng->needsResync || (eng->lastPtsUs >= 0 &&
+         targetUs - eng->lastPtsUs > 1500000));
     if (doFlush) {
         AMediaExtractor_seekTo(eng->extractor, targetUs, AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC);
         AMediaCodec_flush(eng->codec);
@@ -1085,7 +1102,13 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
         eng->outputEos = false;
         eng->needsResync = false;
         eng->resumeNeedsResync = false;
+        eng->scrubForwardSeekPending = true;
+        eng->scrubForwardSeekTargetUs = targetUs;
+        eng->scrubForwardQueuedAtLastCall = eng->diagQueuedBuffers;
+        eng->scrubForwardDequeuedAtLastCall = eng->diagDequeuedBuffers;
         stats[2] = 1; // usedFlush
+    } else if (continueForwardSeek) {
+        eng->scrubForwardSeekTargetUs = targetUs;
     }
 
     int64_t pts = -1;
@@ -1146,6 +1169,27 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
             // coalesced request can present it or continue from this cursor.
             pts = -1;
         }
+    }
+    if (ok) {
+        eng->scrubForwardSeekPending = false;
+        eng->scrubForwardSeekTargetUs = -1;
+    } else if (eng->scrubForwardSeekPending) {
+        // Record progress at the end of this slice. The next request must make
+        // additional decoder progress before it is allowed to reuse this cursor.
+        eng->scrubForwardSeekTargetUs = targetUs;
+        eng->scrubForwardQueuedAtLastCall = eng->diagQueuedBuffers;
+        eng->scrubForwardDequeuedAtLastCall = eng->diagDequeuedBuffers;
+        LOGI("SCRUB_GOP_CONTINUE_PENDING targetUs=%lld queued=%d dequeued=%d inputStatus=%d outputStatus=%d lastQueuedPtsUs=%lld samplePtsUs=%lld",
+             (long long)targetUs, eng->diagQueuedBuffers, eng->diagDequeuedBuffers,
+             eng->diagInputStatus, eng->diagOutputStatus,
+             (long long)eng->diagLastQueuedPtsUs,
+             (long long)eng->diagExtractorSamplePtsUs);
+    }
+    if (!ok) {
+        LOGI("SCRUB_DECODE_MISS targetUs=%lld mode=%d flush=%d reverse=%d lastPtsUs=%lld queued=%d dequeued=%d timeouts=%d inputStatus=%d outputStatus=%d",
+             (long long)targetUs, (int)mode, doFlush ? 1 : 0, reverseTarget ? 1 : 0,
+             (long long)eng->lastPtsUs, eng->diagQueuedBuffers, eng->diagDequeuedBuffers,
+             eng->diagOutputTimeouts, eng->diagInputStatus, eng->diagOutputStatus);
     }
     stats[0] = ok ? pts : -1;
     stats[1] = nowUs() - t0;
