@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <deque>
 #include <mutex>
 #include <string>
@@ -45,6 +46,7 @@ struct CachedFrame {
     GLuint texId = 0;
     int width = 0;
     int height = 0;
+    int64_t readyAtUs = 0;
 };
 
 static const char* kVertShader = R"(
@@ -111,6 +113,13 @@ public:
     jmethodID midCreateSurfaceTexture = nullptr;
 
     ANativeWindow* window = nullptr;
+    std::thread::id glOwnerThread;
+    bool glOwnerThreadSet = false;
+    uint64_t diagGlOwnerViolations = 0;
+    int64_t diagLastReadyAgeUs = 0;
+    int64_t diagMaxReadyAgeUs = 0;
+    int64_t diagLastPresentDurationUs = 0;
+    int64_t diagMaxPresentDurationUs = 0;
     EGLDisplay eglDisplay = EGL_NO_DISPLAY;
     EGLConfig eglConfig = nullptr;
     EGLContext eglContext = EGL_NO_CONTEXT;
@@ -188,7 +197,21 @@ public:
     bool needsResync = false;
     int64_t resyncTargetUs = 0;
 
+    void verifyGlOwner(const char* operation) {
+        if (!glOwnerThreadSet) return;
+        const std::thread::id currentThread = std::this_thread::get_id();
+        if (currentThread != glOwnerThread) {
+            ++diagGlOwnerViolations;
+            const size_t currentId = std::hash<std::thread::id>{}(currentThread);
+            const size_t ownerId = std::hash<std::thread::id>{}(glOwnerThread);
+            LOGE("GL_THREAD_VIOLATION op=%s current=%zu owner=%zu count=%llu",
+                 operation, currentId, ownerId,
+                 (unsigned long long)diagGlOwnerViolations);
+        }
+    }
+
     bool initEglIfNeeded(ANativeWindow* win) {
+        verifyGlOwner("initEglIfNeeded");
         if (eglDisplay == EGL_NO_DISPLAY) {
             eglDisplay = eglGetDisplay(EGL_DEFAULT_DISPLAY);
             if (eglDisplay == EGL_NO_DISPLAY) return false;
@@ -215,6 +238,14 @@ public:
         eglSurface = eglCreateWindowSurface(eglDisplay, eglConfig, win, nullptr);
         if (eglSurface == EGL_NO_SURFACE) return false;
         if (!eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) return false;
+        if (!glOwnerThreadSet) {
+            glOwnerThread = std::this_thread::get_id();
+            glOwnerThreadSet = true;
+            const size_t ownerId = std::hash<std::thread::id>{}(glOwnerThread);
+            LOGI("GL_THREAD_OWNER_SET tid=%zu", ownerId);
+        } else {
+            verifyGlOwner("eglMakeCurrent");
+        }
         eglSwapInterval(eglDisplay, 0);
         eglSwapInterval(eglDisplay, 0);
 
@@ -259,6 +290,7 @@ public:
     }
 
     void clearCache() {
+        verifyGlOwner("clearCache");
         for (auto& cf : frameCache) {
             if (cf.texId != 0) glDeleteTextures(1, &cf.texId);
         }
@@ -266,6 +298,7 @@ public:
     }
 
     void clearPlaybackReadyQueue() {
+        verifyGlOwner("clearPlaybackReadyQueue");
         for (auto& frame : playbackReadyFrames) {
             if (frame.texId != 0) glDeleteTextures(1, &frame.texId);
         }
@@ -273,6 +306,8 @@ public:
     }
 
     bool storeCurrentOesInPlaybackQueue(int64_t ptsUs) {
+        verifyGlOwner("storeCurrentOesInPlaybackQueue");
+        const int64_t readyAtUs = nowUs();
         if (width <= 0 || height <= 0 || playbackReadyFrames.size() >= maxPlaybackReadyFrames) return false;
         GLuint tex = 0;
         glGenTextures(1, &tex);
@@ -287,24 +322,39 @@ public:
         glViewport(0, 0, width, height);
         drawQuad(progOes, GL_TEXTURE_EXTERNAL_OES, oesTexId, false);
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        playbackReadyFrames.push_back({ptsUs, tex, width, height});
+        playbackReadyFrames.push_back({ptsUs, tex, width, height, readyAtUs});
         ++playbackPreparedFrames;
         return true;
     }
 
     bool presentPlaybackReadyFrame(int64_t* outPtsUs) {
+        verifyGlOwner("presentPlaybackReadyFrame");
         if (playbackReadyFrames.empty()) return false;
         CachedFrame frame = playbackReadyFrames.front();
         playbackReadyFrames.pop_front();
-        const int64_t renderStartUs = nowUs();
+        const int64_t presentStartUs = nowUs();
+        diagLastReadyAgeUs = frame.readyAtUs > 0 ? presentStartUs - frame.readyAtUs : 0;
+        diagMaxReadyAgeUs = std::max(diagMaxReadyAgeUs, diagLastReadyAgeUs);
+        const int64_t renderStartUs = presentStartUs;
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         glViewport(0, 0, ANativeWindow_getWidth(window), ANativeWindow_getHeight(window));
         drawQuad(prog2d, GL_TEXTURE_2D, frame.texId, false);
         eglSwapBuffers(eglDisplay, eglSurface);
         diagRenderUs += nowUs() - renderStartUs;
+        diagLastPresentDurationUs = nowUs() - renderStartUs;
+        diagMaxPresentDurationUs = std::max(diagMaxPresentDurationUs, diagLastPresentDurationUs);
         *outPtsUs = frame.ptsUs;
         if (frame.texId != 0) glDeleteTextures(1, &frame.texId);
         ++playbackPresentedFrames;
+        if ((playbackPresentedFrames % 30) == 0) {
+            const size_t ownerId = glOwnerThreadSet
+                ? std::hash<std::thread::id>{}(glOwnerThread) : 0;
+            LOGI("PRESENT_THREAD_DIAG presented=%lld depth=%zu readyAgeUs=%lld readyAgeMaxUs=%lld presentUs=%lld presentMaxUs=%lld glOwner=%zu glOwnerViolations=%llu",
+                 (long long)playbackPresentedFrames, playbackReadyFrames.size(),
+                 (long long)diagLastReadyAgeUs, (long long)diagMaxReadyAgeUs,
+                 (long long)diagLastPresentDurationUs, (long long)diagMaxPresentDurationUs,
+                 ownerId, (unsigned long long)diagGlOwnerViolations);
+        }
         return true;
     }
 
@@ -422,6 +472,7 @@ public:
     }
 
     void drawQuad(GLuint program, GLuint texTarget, GLuint texId, bool flipY = false) {
+        verifyGlOwner("drawQuad");
         static const GLfloat vertsNormal[] = {
             -1.f, -1.f,  0.f, 1.f,
              1.f, -1.f,  1.f, 1.f,
@@ -470,6 +521,7 @@ public:
     }
 
     void renderOesToScreen(JNIEnv* env) {
+        verifyGlOwner("renderOesToScreen");
         if (!surfaceTextureObj || !midUpdateTexImage) return;
         env->CallVoidMethod(surfaceTextureObj, midUpdateTexImage);
         updateSurfaceTextureMatrix(env);
@@ -480,6 +532,7 @@ public:
     }
 
     void storeCurrentOesInCache(int64_t ptsUs) {
+        verifyGlOwner("storeCurrentOesInCache");
         if (width <= 0 || height <= 0) return;
         for (auto& cf : frameCache) {
             if (std::llabs(cf.ptsUs - ptsUs) < 4000) return;
@@ -506,6 +559,7 @@ public:
     }
 
     bool renderCachedFrame(int64_t targetUs, bool exact, int64_t* outPtsUs) {
+        verifyGlOwner("renderCachedFrame");
         if (frameCache.empty()) return false;
         int bestIdx = -1;
         int64_t bestDiff = INT64_MAX;
@@ -682,6 +736,7 @@ public:
 }
 
     void destroy(JNIEnv* env) {
+        verifyGlOwner("destroy");
         closeClipOnly();
         if (decoderWindow) {
             ANativeWindow_release(decoderWindow);
