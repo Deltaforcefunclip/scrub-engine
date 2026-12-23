@@ -1108,6 +1108,9 @@ class MainActivity : AppCompatActivity() {
             return
         }
         stopHold()
+        // Cancel a pending scrub once when entering playback; subsequent PLAY_FRAME
+        // ticks must preserve the native wall-clock pacing state.
+        engine?.cancelInFlightFrame()
         timelineView.stopFling()
         if (playheadMs >= total - 40L) {
             playheadMs = 0L
