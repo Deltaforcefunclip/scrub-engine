@@ -667,11 +667,12 @@ public:
     bool decodeNextFrame(JNIEnv* env, bool skipCacheCopy, int64_t* outPtsUs, bool* outEos,
                bool present = true, int64_t cacheFromUs = -1,
                int64_t presentAtOrAfterUs = -1, int maxPolls = 250,
-               int64_t inputWaitUs = 2000, int64_t budgetUs = 0) {
+               int64_t inputWaitUs = 2000, int64_t budgetUs = 0,
+               bool ignoreSerialCancellation = false) {
     verifyGlOwner("decodeNextFrame");
     if (!codec || !extractor) return false;
     const int64_t entrySerial = activeStepSerial.load(std::memory_order_acquire);
-    if (entrySerial >= 0 && latestSerial.load(std::memory_order_acquire) != entrySerial) return false;
+    if (!ignoreSerialCancellation && entrySerial >= 0 && latestSerial.load(std::memory_order_acquire) != entrySerial) return false;
     const int64_t deadlineUs = budgetUs > 0 ? nowUs() + budgetUs : 0;
               // PLAY_FRAME is an asynchronous automatic forward-step. First take
     // any output that the codec has already produced; queueing more input
@@ -686,7 +687,7 @@ public:
         if (readyOutIdx == AMEDIACODEC_INFO_TRY_AGAIN_LATER) {
             ++diagOutputTimeouts;
         } else if (readyOutIdx >= 0) {
-            if (entrySerial >= 0 && latestSerial.load(std::memory_order_acquire) != entrySerial) {
+            if (!ignoreSerialCancellation && entrySerial >= 0 && latestSerial.load(std::memory_order_acquire) != entrySerial) {
                 AMediaCodec_releaseOutputBuffer(codec, readyOutIdx, false);
                 return false;
             }
@@ -700,7 +701,7 @@ public:
             const int64_t readyReleaseStartUs = nowUs();
             AMediaCodec_releaseOutputBuffer(codec, readyOutIdx, readyRender);
             diagReleaseUs += nowUs() - readyReleaseStartUs;
-            if (entrySerial >= 0 && latestSerial.load(std::memory_order_acquire) != entrySerial) return false;
+            if (!ignoreSerialCancellation && entrySerial >= 0 && latestSerial.load(std::memory_order_acquire) != entrySerial) return false;
             if (readyRender) {
                 *outPtsUs = readyInfo.presentationTimeUs;
                 lastPtsUs = readyInfo.presentationTimeUs;
@@ -729,7 +730,7 @@ public:
     while (loops++ < maxPolls && (budgetUs <= 0 || nowUs() < deadlineUs)) {
         bool queuedInput = false;
         const int64_t activeSerial = activeStepSerial.load(std::memory_order_relaxed);
-        if (activeSerial >= 0 && latestSerial.load(std::memory_order_relaxed) != activeSerial) return false;
+        if (!ignoreSerialCancellation && activeSerial >= 0 && latestSerial.load(std::memory_order_relaxed) != activeSerial) return false;
         if (!inputEos) {
             const int64_t inputWaitStartUs = nowUs();
             ssize_t inIdx = AMediaCodec_dequeueInputBuffer(codec, inputWaitUs);
@@ -775,7 +776,7 @@ public:
                           diagResumeFirstOutputPtsUs = info.presentationTimeUs;
                       }
             const int64_t currentSerial = activeStepSerial.load(std::memory_order_relaxed);
-            if (currentSerial >= 0 && latestSerial.load(std::memory_order_relaxed) != currentSerial) {
+            if (!ignoreSerialCancellation && currentSerial >= 0 && latestSerial.load(std::memory_order_relaxed) != currentSerial) {
                 AMediaCodec_releaseOutputBuffer(codec, outIdx, false);
                 return false;
             }
@@ -1101,7 +1102,8 @@ stats[19] = eng->diagInputStatus;
             int64_t decodedPts = -1;
             bool frameEos = false;
             bool gotFrame = eng->decodeNextFrame(
-                env, false, &decodedPts, &frameEos, false, cacheFromUs);
+                env, false, &decodedPts, &frameEos, false, cacheFromUs,
+                -1, 250, 2000, 0, true);
             if (!gotFrame) {
                           eos = frameEos;
                           break;
@@ -1114,7 +1116,12 @@ stats[19] = eng->diagInputStatus;
                 break;
             }
         }
-        if (ok) {
+        // Finish reverse GOP refill into cache even if newer drag targets arrive.
+        // A superseded request must never present; the newest queued target can
+        // reuse these frames rather than flushing and decoding the same GOP again.
+        const bool requestStillCurrent =
+            eng->latestSerial.load(std::memory_order_acquire) == requestSerial;
+        if (ok && requestStillCurrent) {
             int64_t renderedPts = -1;
             if (eng->renderCachedFrame(target, true, &renderedPts)) {
                 pts = renderedPts;
@@ -1124,8 +1131,8 @@ stats[19] = eng->diagInputStatus;
                 eng->lastPtsUs = pts;
             }
         }
-        if (ok) eng->lastManualStepDirection = -1;
-        stats[0] = ok ? pts : -1;
+        if (ok && requestStillCurrent) eng->lastManualStepDirection = -1;
+        stats[0] = (ok && requestStillCurrent) ? pts : -1;
         stats[1] = nowUs() - t0;
         stats[3] = eos ? 1 : 0;
         stats[4] = decodedFrames > 0 ? decodedFrames - 1 : (fastPlay && !eos ? -1 : 0);
