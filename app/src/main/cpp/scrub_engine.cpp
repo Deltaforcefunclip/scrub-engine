@@ -757,6 +757,8 @@ JNIEXPORT void JNICALL
 Java_com_cupcake_scrubengine_NativeScrubEngine_nativeDetachSurface(JNIEnv*, jobject, jlong handle) {
     auto* eng = reinterpret_cast<NativeScrubEngine*>(handle);
     if (!eng) return;
+    // Release queued GL textures while the decoder's EGL context is still current.
+    eng->clearPlaybackReadyQueue();
     if (eng->eglDisplay != EGL_NO_DISPLAY && eng->eglSurface != EGL_NO_SURFACE) {
         eglMakeCurrent(eng->eglDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
         eglDestroySurface(eng->eglDisplay, eng->eglSurface);
