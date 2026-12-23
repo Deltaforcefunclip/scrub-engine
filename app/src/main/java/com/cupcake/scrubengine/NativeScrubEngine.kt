@@ -36,7 +36,7 @@ class NativeScrubEngine : CupcakeScrubEngine {
     private var cachedClipInfo: VideoClipInfo? = null
     private val infoBuffer = LongArray(6)
     private val scrubStatsBuffer = LongArray(9)
-    private val stepStatsBuffer = LongArray(33)
+    private val stepStatsBuffer = LongArray(37)
 
     private data class PendingScrubRequest(
         val appContext: Context,
@@ -380,7 +380,11 @@ class NativeScrubEngine : CupcakeScrubEngine {
                     switchedClip = true,
                     clipSwitchMs = switchMs,
                     presentedAtNs = stepStatsBuffer[31],
-                    decodedFrames = stepStatsBuffer[32].toInt()
+                    decodedFrames = stepStatsBuffer[32].toInt(),
+                    playbackReadyDepth = stepStatsBuffer[33].toInt(),
+                    playbackQueueUnderflows = stepStatsBuffer[34],
+                    playbackPreparedFrames = stepStatsBuffer[35],
+                    playbackPresentedFrames = stepStatsBuffer[36]
                 )
                 onWorkerComplete?.invoke(res)
                 mainHandler.post { if (requestSerial == scrubSerial.get()) onResult(res) }
@@ -435,7 +439,11 @@ class NativeScrubEngine : CupcakeScrubEngine {
                 decoderResumeTargetUs = stepStatsBuffer[29],
                 decoderResumeFirstOutputPtsUs = stepStatsBuffer[30],
                 presentedAtNs = stepStatsBuffer[31],
-                decodedFrames = stepStatsBuffer[32].toInt()
+                decodedFrames = stepStatsBuffer[32].toInt(),
+                playbackReadyDepth = stepStatsBuffer[33].toInt(),
+                playbackQueueUnderflows = stepStatsBuffer[34],
+                playbackPreparedFrames = stepStatsBuffer[35],
+                playbackPresentedFrames = stepStatsBuffer[36]
             )
             val workerResult = res.copy(
                 workerQueueMs = workerQueueMs,
