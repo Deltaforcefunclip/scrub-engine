@@ -1123,11 +1123,29 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
             eng->resumeNeedsResync = false;
         }
     } else {
-        ok = eng->decodeNextFrame(
+        // Scrub requests are coalesced by the Kotlin worker. Let the active
+        // decode finish its bounded seek even if a newer pointer serial arrives:
+        // this advances the real decoder cursor and fills the cache for the
+        // newest request. Never present this intermediate frame unless its
+        // request is still the latest one.
+        const bool decoded = eng->decodeNextFrame(
             env, false, &pts, &eos,
-            true, -1, targetUs, 250, 2000, 0
-        ); // Discard pre-target GOP frames; present only the frame nearest at/after the request.
-        if (ok) eng->resumeNeedsResync = false;
+            false, -1, targetUs, 250, 2000, 0, true
+        );
+        const bool requestStillCurrent =
+            eng->latestSerial.load(std::memory_order_acquire) == serial;
+        int64_t cachedRenderPts = -1;
+        ok = decoded && requestStillCurrent &&
+            eng->renderCachedFrame(targetUs, mode == MODE_SETTLE_EXACT, &cachedRenderPts);
+        if (ok) {
+            pts = cachedRenderPts;
+            eng->lastPtsUs = cachedRenderPts;
+            eng->resumeNeedsResync = false;
+        } else if (decoded) {
+            // The decoded image is intentionally retained in cache; the next
+            // coalesced request can present it or continue from this cursor.
+            pts = -1;
+        }
     }
     stats[0] = ok ? pts : -1;
     stats[1] = nowUs() - t0;
