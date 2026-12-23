@@ -477,8 +477,9 @@ public:
     bool decodeNextFrame(JNIEnv* env, bool skipCacheCopy, int64_t* outPtsUs, bool* outEos,
                bool present = true, int64_t cacheFromUs = -1,
                int64_t presentAtOrAfterUs = -1, int maxPolls = 250,
-               int64_t inputWaitUs = 2000) {
+               int64_t inputWaitUs = 2000, int64_t budgetUs = 0) {
     if (!codec || !extractor) return false;
+    const int64_t deadlineUs = budgetUs > 0 ? nowUs() + budgetUs : 0;
               // PLAY_FRAME is an asynchronous automatic forward-step. First take
     // any output that the codec has already produced; queueing more input
     // while output is waiting can stall AMediaCodec_queueInputBuffer().
@@ -527,7 +528,7 @@ public:
     // playback pre-drain complete; normal decoder polling follows.
     AMediaCodecBufferInfo info;
     int loops = 0;
-    while (loops++ < maxPolls) {
+    while (loops++ < maxPolls && (budgetUs <= 0 || nowUs() < deadlineUs)) {
         const int64_t activeSerial = activeStepSerial.load(std::memory_order_relaxed);
         if (activeSerial >= 0 && latestSerial.load(std::memory_order_relaxed) != activeSerial) return false;
         if (!inputEos) {
@@ -962,28 +963,17 @@ stats[19] = eng->diagInputStatus;
         const int64_t playTargetUs = resumeCatchup
             ? eng->resumeCatchupTargetUs
             : (eng->lastPtsUs >= 0 ? eng->lastPtsUs + elapsedUs : -1);
-        while (decodedFrames < 1) {
-  int64_t candidatePts = -1;
-  bool frameEos = false;
-  bool gotFrame = eng->decodeNextFrame(
-      env, true, &candidatePts, &frameEos, true, -1, playTargetUs, 1, 0);
-  if (!gotFrame) {
-      eos = frameEos;
-      if (eos) break;
-      continue;
-  }
-  ++decodedFrames;
-  pts = candidatePts;
-  eos = frameEos;
-  if (playTargetUs < 0 || candidatePts + eng->frameDeltaUs / 2 >= playTargetUs) {
-if (resumeCatchup) eng->resumeCatchupPending = false;
-ok = true;
-      break;
-  }
-        }
-        if (!ok && pts >= 0) {
-  eng->renderOesToScreen(env);
-  ok = true;
+        int64_t candidatePts = -1;
+        bool frameEos = false;
+        // One native call may consume several stale decoder outputs, but it
+        // stops at the first frame aligned with the playback clock or after 12ms.
+        ok = eng->decodeNextFrame(
+            env, true, &candidatePts, &frameEos, true, -1, playTargetUs, 64, 0, 12000);
+        eos = frameEos;
+        if (ok) {
+            pts = candidatePts;
+            decodedFrames = 1;
+            if (resumeCatchup) eng->resumeCatchupPending = false;
         }
                 if (ok) eng->lastPlayWallUs = tickUs;
     } else {
