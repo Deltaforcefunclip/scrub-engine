@@ -3333,6 +3333,72 @@ jobs:
           grep -q 'Resume cost:' app/src/main/java/com/cupcake/scrubengine/MainActivity.kt
           echo "Resume timing report fields validated."
 
+      - name: Reset decoder EOS state during pause recovery
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("app/src/main/cpp/scrub_engine.cpp")
+          s = p.read_text()
+          fn = s.index("Java_com_cupcake_scrubengine_NativeScrubEngine_nativeStepFrame(")
+          end = s.find("\nJNIEXPORT ", fn + 1)
+          if end < 0:
+              raise SystemExit("nativeStepFrame boundary missing")
+          part = s[fn:end]
+          pending = "if (eng->decoderFlushPending.exchange(false, std::memory_order_acq_rel)) {"
+          if part.count(pending) != 1:
+              raise SystemExit("Resume recovery block is not unique")
+          start = part.index(pending)
+          brace = part.index("{", start)
+          depth = 0
+          close = -1
+          for i in range(brace, len(part)):
+              if part[i] == "{": depth += 1
+              elif part[i] == "}":
+                  depth -= 1
+                  if depth == 0:
+                      close = i
+                      break
+          if close < 0:
+              raise SystemExit("Resume recovery block is unbalanced")
+          block = part[start:close + 1]
+          success = "++eng->diagResumeSuccess;"
+          reset = """// A flushed decoder must start a fresh input/output EOS cycle.
+                  // Otherwise a stale EOS flag can make the resumed playback loop
+                  // report completion without producing a presentable frame.
+                  eng->inputEos = false;
+                  eng->outputEos = false;
+                  eng->lastPlayWallUs = 0;
+                  ++eng->diagResumeSuccess;"""
+          if block.count(success) != 1:
+              raise SystemExit("Resume success marker mismatch")
+          block = block.replace(success, reset, 1)
+          part = part[:start] + block + part[close + 1:]
+          s = s[:fn] + part + s[end:]
+          p.write_text(s)
+          print("Resume recovery now clears stale decoder EOS and playback-clock state after successful codec recovery.")
+          PY
+          grep -q 'eng->inputEos = false;' app/src/main/cpp/scrub_engine.cpp
+          grep -q 'eng->outputEos = false;' app/src/main/cpp/scrub_engine.cpp
+          echo "Resume decoder state reset validated."
+
+      - name: Validate resume diagnostic timer before decoder output
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("app/src/main/cpp/scrub_engine.cpp")
+          s = p.read_text()
+          old = "if (info.size > 0 && diagResumeSuccess > 0 && diagResumeFirstOutputPtsUs < 0) {"
+          new = "if (info.size > 0 && diagResumeStartWallUs > 0 && diagResumeFirstOutputPtsUs < 0) {"
+          if s.count(old) == 1:
+              s = s.replace(old, new, 1)
+          elif s.count(new) != 1:
+              raise SystemExit("Resume first-output capture condition mismatch")
+          p.write_text(s)
+          print("First decoder output is now tied to a valid resume start timestamp, not a cumulative success counter.")
+          PY
+          grep -q 'diagResumeStartWallUs > 0 && diagResumeFirstOutputPtsUs < 0' app/src/main/cpp/scrub_engine.cpp
+          echo "Resume first-output timer validation passed."
+
       - name: Build debug APK
         run: |
           gradle --no-daemon --stacktrace assembleDebug
