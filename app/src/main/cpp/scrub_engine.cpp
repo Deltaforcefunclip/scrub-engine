@@ -49,6 +49,24 @@ struct CachedFrame {
     int64_t readyAtUs = 0;
 };
 
+// B1: explicit ownership metadata for playback textures. This remains a
+// single-threaded queue for now; the state transitions document and enforce
+// the contract required by a future shared-context consumer.
+enum class PlaybackSlotState : uint8_t {
+    ProducerOwned = 0,
+    ReadyForConsumer = 1,
+    ConsumerInFlight = 2,
+    Released = 3,
+    Retired = 4
+};
+
+struct PlaybackTextureSlot {
+    CachedFrame frame;
+    int64_t serial = -1;
+    uint64_t slotId = 0;
+    PlaybackSlotState state = PlaybackSlotState::ProducerOwned;
+};
+
 static const char* kVertShader = R"(
 attribute vec2 aPos;
 attribute vec2 aTex;
@@ -160,8 +178,9 @@ public:
     std::vector<CachedFrame> frameCache;
     size_t maxCacheFrames = 42; // ~190MB untuk 1080x1080 RGBA
     // Playback-ready frames are isolated from the long-lived scrub cache.
-    std::deque<CachedFrame> playbackReadyFrames;
+    std::deque<PlaybackTextureSlot> playbackReadyFrames;
     size_t maxPlaybackReadyFrames = 3;
+    uint64_t nextPlaybackSlotId = 1;
     int64_t playbackQueueSerial = -1;
     int64_t playbackQueueUnderflows = 0;
     int64_t playbackPreparedFrames = 0;
@@ -327,8 +346,17 @@ public:
 
     void clearPlaybackReadyQueue() {
         verifyGlOwner("clearPlaybackReadyQueue");
-        for (auto& frame : playbackReadyFrames) {
-            if (frame.texId != 0) glDeleteTextures(1, &frame.texId);
+        for (auto& slot : playbackReadyFrames) {
+            // Only producer-owned/ready slots can be reclaimed here. In the
+            // current single-thread path there can be no consumer in flight.
+            if (slot.state == PlaybackSlotState::ConsumerInFlight) {
+                LOGE("PLAYBACK_SLOT_INVALID_CLEAR id=%llu serial=%lld",
+                     (unsigned long long)slot.slotId, (long long)slot.serial);
+                continue;
+            }
+            slot.state = PlaybackSlotState::Retired;
+            if (slot.frame.texId != 0) glDeleteTextures(1, &slot.frame.texId);
+            slot.frame.texId = 0;
         }
         playbackReadyFrames.clear();
     }
@@ -350,7 +378,12 @@ public:
         glViewport(0, 0, width, height);
         drawQuad(progOes, GL_TEXTURE_EXTERNAL_OES, oesTexId, false);
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        playbackReadyFrames.push_back({ptsUs, tex, width, height, readyAtUs});
+        PlaybackTextureSlot slot;
+        slot.frame = {ptsUs, tex, width, height, readyAtUs};
+        slot.serial = playbackQueueSerial;
+        slot.slotId = nextPlaybackSlotId++;
+        slot.state = PlaybackSlotState::ReadyForConsumer;
+        playbackReadyFrames.push_back(std::move(slot));
         ++playbackPreparedFrames;
         return true;
     }
@@ -358,8 +391,19 @@ public:
     bool presentPlaybackReadyFrame(int64_t* outPtsUs) {
         verifyGlOwner("presentPlaybackReadyFrame");
         if (playbackReadyFrames.empty()) return false;
-        CachedFrame frame = playbackReadyFrames.front();
+        PlaybackTextureSlot slot = std::move(playbackReadyFrames.front());
         playbackReadyFrames.pop_front();
+        if (slot.state != PlaybackSlotState::ReadyForConsumer ||
+            slot.serial != playbackQueueSerial) {
+            slot.state = PlaybackSlotState::Retired;
+            if (slot.frame.texId != 0) glDeleteTextures(1, &slot.frame.texId);
+            LOGW("PLAYBACK_SLOT_REJECT id=%llu state=%d slotSerial=%lld queueSerial=%lld",
+                 (unsigned long long)slot.slotId, (int)slot.state,
+                 (long long)slot.serial, (long long)playbackQueueSerial);
+            return false;
+        }
+        slot.state = PlaybackSlotState::ConsumerInFlight;
+        CachedFrame frame = slot.frame;
         const int64_t presentStartUs = nowUs();
         diagLastReadyAgeUs = frame.readyAtUs > 0 ? presentStartUs - frame.readyAtUs : 0;
         diagMaxReadyAgeUs = std::max(diagMaxReadyAgeUs, diagLastReadyAgeUs);
@@ -372,7 +416,12 @@ public:
         diagLastPresentDurationUs = nowUs() - renderStartUs;
         diagMaxPresentDurationUs = std::max(diagMaxPresentDurationUs, diagLastPresentDurationUs);
         *outPtsUs = frame.ptsUs;
-        if (frame.texId != 0) glDeleteTextures(1, &frame.texId);
+        // The current consumer is synchronous: eglSwapBuffers has returned and
+        // no other context can reference this texture. A future threaded
+        // consumer must replace this point with an explicit GPU fence/release.
+        slot.state = PlaybackSlotState::Released;
+        if (slot.frame.texId != 0) glDeleteTextures(1, &slot.frame.texId);
+        slot.frame.texId = 0;
         ++playbackPresentedFrames;
         if ((playbackPresentedFrames % 30) == 0) {
             const size_t ownerId = glOwnerThreadSet
@@ -1198,7 +1247,7 @@ stats[19] = eng->diagInputStatus;
                 ? (eng->lastPtsUs >= 0
                     ? eng->lastPtsUs + std::max<int64_t>(33333, eng->frameDeltaUs)
                     : (resumeCatchup ? eng->resumeCatchupTargetUs : -1))
-                : eng->playbackReadyFrames.back().ptsUs +
+                : eng->playbackReadyFrames.back().frame.ptsUs +
                     std::max<int64_t>(33333, eng->frameDeltaUs);
             int64_t preparedPts = -1;
             bool prepareEos = false;
