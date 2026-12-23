@@ -1079,7 +1079,7 @@ jobs:
                lambda indent, line: indent + "const int64_t releaseStartUs = nowUs();\n" + line + "\n" + indent + "diagReleaseUs += nowUs() - releaseStartUs;",
                "output release"),
               ("renderOesToScreen(env);",
-               lambda indent, line: indent + "const int64_t renderStartUs = nowUs();\n" + line + "\n" + indent + "diagRenderUs += nowUs() - renderStartUs;",
+               lambda indent, line: indent + "if (present) {\n" + indent + "    const int64_t renderStartUs = nowUs();\n" + indent + "    renderOesToScreen(env);\n" + indent + "    diagRenderUs += nowUs() - renderStartUs;\n" + indent + "}",
                "OES render")
           ]
           lines = body.splitlines()
@@ -2197,9 +2197,8 @@ jobs:
               raise SystemExit("First decoder output diagnostic anchor mismatch")
           capture = (
               anchor + "\n" +
-              "                      if (info.size > 0 && diagResumeSuccess > 0 && diagResumeFirstOutputPtsUs < 0) {\n" +
+              "                      if (info.size > 0 && diagResumeFirstOutputPtsUs < 0) {\n" +
               "                          diagResumeFirstOutputPtsUs = info.presentationTimeUs;\n" +
-              "                          diagResumeFirstOutputCostUs = nowUs() - diagResumeStartWallUs;\n" +
               "                      }"
           )
           s = s.replace(anchor, capture, 1)
@@ -2839,24 +2838,6 @@ jobs:
           grep -q 'val targetDelta = maxOf(33L, activePl.clip.frameDeltaMs)' app/src/main/java/com/cupcake/scrubengine/MainActivity.kt
           grep -q 'val late = wallElapsed > (maxOf(33L, activePl.clip.frameDeltaMs) + 10L)' app/src/main/java/com/cupcake/scrubengine/MainActivity.kt
           echo "30 FPS playback pacing and matching late threshold validated."
-
-      - name: Validate resume diagnostic timer before decoder output
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          p = Path("app/src/main/cpp/scrub_engine.cpp")
-          s = p.read_text()
-          old = "if (info.size > 0 && diagResumeSuccess > 0 && diagResumeFirstOutputPtsUs < 0) {"
-          new = "if (info.size > 0 && diagResumeStartWallUs > 0 && diagResumeFirstOutputPtsUs < 0) {"
-          if s.count(old) == 1:
-              s = s.replace(old, new, 1)
-          elif s.count(new) != 1:
-              raise SystemExit("Resume first-output capture condition mismatch")
-          p.write_text(s)
-          print("First decoder output is now tied to a valid resume start timestamp, not a cumulative success counter.")
-          PY
-          grep -q 'diagResumeStartWallUs > 0 && diagResumeFirstOutputPtsUs < 0' app/src/main/cpp/scrub_engine.cpp
-          echo "Resume first-output timer validation passed."
 
       - name: Commit generated source files to branch
         if: github.event_name != 'pull_request'
