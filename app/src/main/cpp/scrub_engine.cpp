@@ -882,7 +882,7 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeStepFrame(
     bool fastPlay = (direction == 3);
     if (fastPlay && eng->lastPlayWallUs <= 0 && !eng->resumeCatchupPending) {
         eng->resumeCatchupPending = true;
-        eng->resumeCatchupTargetUs = std::max<int64_t>(0, eng->lastPtsUs + eng->frameDeltaUs);
+        eng->resumeCatchupTargetUs = std::max<int64_t>(0, eng->lastPtsUs + std::max<int64_t>(33333, eng->frameDeltaUs));
         ++eng->diagResumeAttempts;
         eng->diagResumeTargetUs = eng->resumeCatchupTargetUs;
         eng->diagResumeFirstOutputPtsUs = -1;
@@ -999,7 +999,8 @@ stats[19] = eng->diagInputStatus;
     }
 
     // Cek EOS sebelum decode agar tidak mencatat false fail di ujung klip
-    if (eng->outputEos || (eng->durationUs > 0 && eng->lastPtsUs >= eng->durationUs - eng->frameDeltaUs)) {
+    if ((!fastPlay || eng->playbackReadyFrames.empty()) &&
+        (eng->outputEos || (eng->durationUs > 0 && eng->lastPtsUs >= eng->durationUs - eng->frameDeltaUs))) {
         stats[0] = eng->durationUs;
         stats[1] = nowUs() - t0;
         stats[3] = 1; // isEos = true
@@ -1070,7 +1071,7 @@ stats[19] = eng->diagInputStatus;
         if (eng->playbackReadyFrames.size() < eng->maxPlaybackReadyFrames &&
             !eng->outputEos && eng->latestSerial.load(std::memory_order_acquire) == requestSerial) {
             const int64_t nextTargetUs = eng->lastPtsUs >= 0
-                ? eng->lastPtsUs + eng->frameDeltaUs
+                ? eng->lastPtsUs + std::max<int64_t>(33333, eng->frameDeltaUs)
                 : (resumeCatchup ? eng->resumeCatchupTargetUs : -1);
             int64_t preparedPts = -1;
             bool prepareEos = false;
