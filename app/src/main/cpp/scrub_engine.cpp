@@ -237,6 +237,7 @@ public:
     int64_t scrubForwardSeekTargetUs = -1;
     int32_t scrubForwardQueuedAtLastCall = 0;
     int32_t scrubForwardDequeuedAtLastCall = 0;
+    int64_t scrubForwardSeekLastCallUs = 0;
 
     void verifyGlOwner(const char* operation) {
         if (!glOwnerThreadSet) return;
@@ -1018,6 +1019,10 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
         // cursor may still point at an older playback/GOP position, so record
         // the displayed PTS and defer one decoder resync until PLAY_FRAME.
         eng->lastPtsUs = cachedPts;
+        if (mode == MODE_SETTLE_EXACT) {
+            eng->scrubForwardSeekPending = false;
+            eng->scrubForwardSeekTargetUs = -1;
+        }
         eng->resumeNeedsResync = true;
         eng->resyncTargetUs = cachedPts + std::max<int64_t>(33333, eng->frameDeltaUs);
         LOGI("SCRUB_CACHE_HIT_SYNC visiblePtsUs=%lld resumeTargetUs=%lld",
@@ -1089,7 +1094,9 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
     }
 
     const bool forwardSeekProgressed =
+        mode == MODE_FAST_SWIPE &&
         eng->scrubForwardSeekPending &&
+        nowUs() - eng->scrubForwardSeekLastCallUs <= 250000 &&
         targetUs >= eng->scrubForwardSeekTargetUs &&
         (eng->diagQueuedBuffers > eng->scrubForwardQueuedAtLastCall ||
          eng->diagDequeuedBuffers > eng->scrubForwardDequeuedAtLastCall);
@@ -1106,11 +1113,13 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
         eng->resumeNeedsResync = false;
         eng->scrubForwardSeekPending = true;
         eng->scrubForwardSeekTargetUs = targetUs;
+        eng->scrubForwardSeekLastCallUs = nowUs();
         eng->scrubForwardQueuedAtLastCall = eng->diagQueuedBuffers;
         eng->scrubForwardDequeuedAtLastCall = eng->diagDequeuedBuffers;
         stats[2] = 1; // usedFlush
     } else if (continueForwardSeek) {
         eng->scrubForwardSeekTargetUs = targetUs;
+        eng->scrubForwardSeekLastCallUs = nowUs();
     }
 
     int64_t pts = -1;
@@ -1172,13 +1181,20 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
             pts = -1;
         }
     }
-    if (ok) {
+    if (ok && mode == MODE_FAST_SWIPE) {
+        // Keep the successful decoder cursor warm for the next sparse flick
+        // candidate. SETTLE_EXACT (or a non-fast gesture) closes this window.
+        eng->scrubForwardSeekPending = true;
+        eng->scrubForwardSeekTargetUs = targetUs;
+        eng->scrubForwardSeekLastCallUs = nowUs();
+    } else if (ok) {
         eng->scrubForwardSeekPending = false;
         eng->scrubForwardSeekTargetUs = -1;
     } else if (eng->scrubForwardSeekPending) {
         // Record progress at the end of this slice. The next request must make
         // additional decoder progress before it is allowed to reuse this cursor.
         eng->scrubForwardSeekTargetUs = targetUs;
+        eng->scrubForwardSeekLastCallUs = nowUs();
         // Keep the counters captured at the original flush as the progress
         // baseline. Any queued/dequeued output since then proves the cursor moved.
         LOGI("SCRUB_GOP_CONTINUE_PENDING targetUs=%lld queued=%d dequeued=%d inputStatus=%d outputStatus=%d lastQueuedPtsUs=%lld samplePtsUs=%lld",
