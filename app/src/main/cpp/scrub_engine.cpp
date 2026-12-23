@@ -1134,12 +1134,18 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
             0, targetUs - (int64_t)(eng->maxCacheFrames - 1) * eng->frameDeltaUs);
         bool decodeEos = false;
         int decodedFrames = 0;
-        while (decodedFrames < 180) {
+        // Bound the WHOLE fast-flick request, not each individual output frame.
+        // The previous per-frame 45ms budget was restarted on every loop
+        // iteration, allowing one gesture sample to block for close to a second.
+        const int64_t fastDecodeDeadlineUs = nowUs() + 45000;
+        while (decodedFrames < 180 && nowUs() < fastDecodeDeadlineUs) {
             int64_t decodedPts = -1;
             bool frameEos = false;
+            const int64_t remainingBudgetUs = fastDecodeDeadlineUs - nowUs();
+            if (remainingBudgetUs <= 0) break;
             const bool gotFrame = eng->decodeNextFrame(
                 env, false, &decodedPts, &frameEos, false, cacheFromUs,
-                -1, 64, 1000, 45000, true);
+                -1, 64, 1000, remainingBudgetUs, true);
             eos = eos || frameEos;
             if (!gotFrame) break;
             ++decodedFrames;
