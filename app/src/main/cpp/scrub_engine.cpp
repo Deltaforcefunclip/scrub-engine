@@ -149,6 +149,13 @@ public:
 
     std::vector<CachedFrame> frameCache;
     size_t maxCacheFrames = 42; // ~190MB untuk 1080x1080 RGBA
+    // Playback-ready frames are isolated from the long-lived scrub cache.
+    std::deque<CachedFrame> playbackReadyFrames;
+    size_t maxPlaybackReadyFrames = 2;
+    int64_t playbackQueueSerial = -1;
+    int64_t playbackQueueUnderflows = 0;
+    int64_t playbackPreparedFrames = 0;
+    int64_t playbackPresentedFrames = 0;
     int64_t lastPtsUs = -1;
     int64_t lastPlayWallUs = 0;
     bool resumeCatchupPending = false;
@@ -258,6 +265,47 @@ public:
         frameCache.clear();
     }
 
+    void clearPlaybackReadyQueue() {
+        for (auto& frame : playbackReadyFrames) {
+            if (frame.texId != 0) glDeleteTextures(1, &frame.texId);
+        }
+        playbackReadyFrames.clear();
+    }
+
+    bool storeCurrentOesInPlaybackQueue(int64_t ptsUs) {
+        if (width <= 0 || height <= 0 || playbackReadyFrames.size() >= maxPlaybackReadyFrames) return false;
+        GLuint tex = 0;
+        glGenTextures(1, &tex);
+        glBindTexture(GL_TEXTURE_2D, tex);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glBindFramebuffer(GL_FRAMEBUFFER, copyFbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+        glViewport(0, 0, width, height);
+        drawQuad(progOes, GL_TEXTURE_EXTERNAL_OES, oesTexId, false);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        playbackReadyFrames.push_back({ptsUs, tex, width, height});
+        ++playbackPreparedFrames;
+        return true;
+    }
+
+    bool presentPlaybackReadyFrame(int64_t* outPtsUs) {
+        if (playbackReadyFrames.empty()) return false;
+        CachedFrame frame = playbackReadyFrames.front();
+        playbackReadyFrames.pop_front();
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glViewport(0, 0, ANativeWindow_getWidth(window), ANativeWindow_getHeight(window));
+        drawQuad(prog2d, GL_TEXTURE_2D, frame.texId, false);
+        eglSwapBuffers(eglDisplay, eglSurface);
+        *outPtsUs = frame.ptsUs;
+        if (frame.texId != 0) glDeleteTextures(1, &frame.texId);
+        ++playbackPresentedFrames;
+        return true;
+    }
+
     void closeClipOnly() {
         if (codec) {
             AMediaCodec_stop(codec);
@@ -269,6 +317,8 @@ public:
             extractor = nullptr;
         }
         clearCache();
+        clearPlaybackReadyQueue();
+        playbackQueueSerial = -1;
         videoTrackIndex = -1;
         lastPtsUs = -1;
         playbackHasHiddenFrame = false;
@@ -722,8 +772,7 @@ JNIEXPORT void JNICALL
 Java_com_cupcake_scrubengine_NativeScrubEngine_nativeUpdateLatestSerial(JNIEnv*, jobject, jlong handle, jlong serial) {
     auto* eng = reinterpret_cast<NativeScrubEngine*>(handle);
     if (eng) {
-        // Cancellation invalidates stale work and resets playback pacing only.
-        // Explicit seeks flush through nativeScrubTo(forceFlush).
+        // Queue textures are cleared by the decoder/EGL owner thread on its next request.
         eng->lastPlayWallUs = 0;
         eng->latestSerial.store(serial, std::memory_order_release);
     }
@@ -982,35 +1031,59 @@ stats[19] = eng->diagInputStatus;
     bool ok = false;
     int decodedFrames = 0;
     if (fastPlay) {
+        // A serial change invalidates every prepared frame. GL cleanup happens here,
+        // on the single decoder/EGL owner thread (never on the UI cancellation thread).
+        if (eng->playbackQueueSerial != requestSerial) {
+            eng->clearPlaybackReadyQueue();
+            eng->playbackQueueSerial = requestSerial;
+            eng->lastPlayWallUs = 0;
+        }
+
         const int64_t tickUs = nowUs();
         const bool resumeCatchup = eng->resumeCatchupPending;
         if (!resumeCatchup && eng->lastPlayWallUs <= 0) eng->lastPlayWallUs = tickUs;
-        const int64_t elapsedUs = resumeCatchup
-            ? eng->frameDeltaUs
-            : std::max<int64_t>(eng->frameDeltaUs, tickUs - eng->lastPlayWallUs);
-        const int64_t playTargetUs = resumeCatchup
-            ? eng->resumeCatchupTargetUs
-            : (eng->lastPtsUs >= 0 ? eng->lastPtsUs + elapsedUs : -1);
-        int64_t candidatePts = -1;
-        bool frameEos = false;
-        // Decode against the real playback clock. MediaCodec discards output
-        // older than playTargetUs and presents the first frame at/after the target.
-        // For 60fps sources this naturally selects roughly every second frame at
-        // a 30fps cadence; when late it skips stale frames instead of slowing time.
-        ok = eng->decodeNextFrame(
-            env, true, &candidatePts, &frameEos, true, -1, playTargetUs, 128, 0, 12000);
-        eos = frameEos;
-        decodedFrames = ok ? 1 : 0;
-        eng->playbackHasHiddenFrame = false;
-        if (ok) {
-            pts = candidatePts;
+
+        // Present only a frame that was fully copied into the dedicated ready queue.
+        // Scrub-cache entries are never eligible for PLAY_FRAME presentation.
+        int64_t presentedPts = -1;
+        const bool hadReadyFrame = eng->presentPlaybackReadyFrame(&presentedPts);
+        if (hadReadyFrame) {
+            pts = presentedPts;
+            eng->lastPtsUs = presentedPts;
+            ++decodedFrames;
+            stats[31] = nowUs() * 1000; // monotonic timestamp immediately after EGL presentation
+            stats[32] = 1;
             if (resumeCatchup) {
                 eng->resumeCatchupPending = false;
                 ++eng->diagResumeSuccess;
             }
-            stats[31] = nowUs() * 1000; // monotonic timestamp after EGL presentation
-            stats[32] = decodedFrames;
-            eng->lastPlayWallUs = tickUs;
+        } else {
+            ++eng->playbackQueueUnderflows;
+        }
+
+        // Prepare the next frame after presentation. This is one frame ahead and
+        // bounded to 12ms; a missing output never blocks presentation of a ready frame.
+        if (eng->playbackReadyFrames.size() < eng->maxPlaybackReadyFrames &&
+            !eng->outputEos && eng->latestSerial.load(std::memory_order_acquire) == requestSerial) {
+            const int64_t nextTargetUs = eng->lastPtsUs >= 0
+                ? eng->lastPtsUs + eng->frameDeltaUs
+                : (resumeCatchup ? eng->resumeCatchupTargetUs : -1);
+            int64_t preparedPts = -1;
+            bool prepareEos = false;
+            const bool prepared = eng->decodeNextFrame(
+                env, true, &preparedPts, &prepareEos, false, -1, nextTargetUs, 16, 0, 12000);
+            eos = prepareEos;
+            if (prepared && preparedPts >= 0 &&
+                eng->latestSerial.load(std::memory_order_acquire) == requestSerial) {
+                eng->storeCurrentOesInPlaybackQueue(preparedPts);
+            }
+        }
+        eng->lastPlayWallUs = tickUs;
+        if (!hadReadyFrame && !eos && eng->playbackReadyFrames.empty()) {
+            // The Kotlin scheduler can retry shortly while the decoder remains warm.
+            ok = false;
+        } else {
+            ok = hadReadyFrame;
         }
     } else {
         eng->lastPlayWallUs = 0;
