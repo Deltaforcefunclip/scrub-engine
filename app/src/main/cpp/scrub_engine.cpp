@@ -227,10 +227,6 @@ public:
     // Keep this separate from scrub-decoder resync so repeated cache hits do not
     // force a GOP flush on every subsequent forward scrub request.
     bool resumeNeedsResync = false;
-    // Preserve a forward GOP seek across superseded drag requests. The extractor
-    // cursor is authoritative; lastPtsUs may refer to a cached image instead.
-    bool scrubSeekInProgress = false;
-    int64_t scrubSeekTargetUs = -1;
     int64_t resyncTargetUs = 0;
 
     void verifyGlOwner(const char* operation) {
@@ -472,8 +468,6 @@ public:
         outputEos = false;
         needsResync = false;
         resumeNeedsResync = false;
-        scrubSeekInProgress = false;
-        scrubSeekTargetUs = -1;
         framesAvailable.store(0);
     }
 
@@ -1040,8 +1034,6 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
         eng->outputEos = false;
         eng->needsResync = false;
         eng->resumeNeedsResync = false;
-        eng->scrubSeekInProgress = true;
-        eng->scrubSeekTargetUs = targetUs;
         stats[2] = 1;
 
         const int64_t cacheFromUs = std::max<int64_t>(
@@ -1075,8 +1067,6 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
         if (presented) {
             eng->lastPtsUs = renderedPts;
             eng->resumeNeedsResync = false;
-            eng->scrubSeekInProgress = false;
-            eng->scrubSeekTargetUs = -1;
             stats[0] = renderedPts;
         }
         stats[1] = nowUs() - t0;
@@ -1087,19 +1077,7 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
         return presented ? JNI_TRUE : JNI_FALSE;
     }
 
-    // Decide seek direction from the extractor cursor, not the last visible PTS:
-    // cached frames can move lastPtsUs far away while the decoder cursor remains
-    // useful. If a previous forward seek was interrupted by a newer drag serial,
-    // continue feeding from that GOP instead of flushing it again.
-    const int64_t extractorCursorUs = AMediaExtractor_getSampleTime(eng->extractor);
-    const bool cursorBehindTarget = extractorCursorUs >= 0 &&
-        targetUs - extractorCursorUs > 1500000;
-    const bool cursorPastTarget = extractorCursorUs >= 0 &&
-        extractorCursorUs - targetUs > 250000;
-    const bool continueInterruptedSeek = eng->scrubSeekInProgress &&
-        extractorCursorUs >= 0 && !cursorPastTarget;
-    bool doFlush = forceFlush || eng->needsResync || cursorPastTarget ||
-        (cursorBehindTarget && !continueInterruptedSeek);
+    bool doFlush = forceFlush || eng->needsResync || (targetUs - eng->lastPtsUs > 1500000);
     if (doFlush) {
         AMediaExtractor_seekTo(eng->extractor, targetUs, AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC);
         AMediaCodec_flush(eng->codec);
@@ -1107,8 +1085,6 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
         eng->outputEos = false;
         eng->needsResync = false;
         eng->resumeNeedsResync = false;
-        eng->scrubSeekInProgress = true;
-        eng->scrubSeekTargetUs = targetUs;
         stats[2] = 1; // usedFlush
     }
 
@@ -1118,11 +1094,7 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
         env, mode == MODE_FAST_SWIPE, &pts, &eos,
         true, -1, targetUs, 250, 2000, 0
     ); // Discard pre-target GOP frames; present only the frame nearest at/after the request.
-    if (ok) {
-        eng->resumeNeedsResync = false;
-        eng->scrubSeekInProgress = false;
-        eng->scrubSeekTargetUs = -1;
-    }
+    if (ok) eng->resumeNeedsResync = false;
     stats[0] = pts;
     stats[1] = nowUs() - t0;
     stats[3] = eos ? 1 : 0;
