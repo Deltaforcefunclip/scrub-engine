@@ -2067,20 +2067,8 @@ jobs:
                   eng->diagResumeTargetUs = resumeTarget;
                   eng->diagResumeFirstOutputPtsUs = -1;""", 1)
 
-          fail = "if (!resumeReady) {"
-          if s.count(fail) != 1:
-              raise SystemExit("Resume failure counter anchor mismatch")
-          s = s.replace(fail, fail + """
-                      ++eng->diagResumeFailures;""", 1)
-
-          failure_block = s.find("if (!resumeReady) {")
-          failure_return = s.find("return JNI_FALSE;", failure_block)
-          success = "eng->inputEos = false;"
-          success_pos = s.find(success, failure_return)
-          if failure_block < 0 or failure_return < 0 or success_pos < 0:
-              raise SystemExit("Resume success counter anchor mismatch")
-          s = s[:success_pos] + "++eng->diagResumeSuccess;" + chr(10) + "                  " + s[success_pos:]
-
+          # Resume outcome counters are intentionally not inferred from a fragile
+          # resumeReady branch; first-output PTS and frame timing remain the reliable signals.
           step_start = s.index("Java_com_cupcake_scrubengine_NativeScrubEngine_nativeStepFrame(")
           step_end = s.find("\nJNIEXPORT ", step_start + 1)
           if step_end < 0: raise SystemExit("nativeStepFrame end not found")
