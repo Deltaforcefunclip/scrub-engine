@@ -186,6 +186,9 @@ public:
     int64_t playbackPreparedFrames = 0;
     int64_t playbackPresentedFrames = 0;
     int64_t lastPtsUs = -1;
+    // Direction of the last successful manual frame step (-1 reverse, +1 forward).
+    // Used to resync the decoder when forward stepping resumes after cache-only reverse steps.
+    int lastManualStepDirection = 0;
     int64_t lastPlayWallUs = 0;
     bool resumeCatchupPending = false;
     int64_t resumeCatchupTargetUs = -1;
@@ -450,6 +453,7 @@ public:
         playbackQueueSerial = -1;
         videoTrackIndex = -1;
         lastPtsUs = -1;
+        lastManualStepDirection = 0;
         playbackHasHiddenFrame = false;
         inputEos = false;
         outputEos = false;
@@ -1046,6 +1050,7 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeStepFrame(
         int64_t cachedPts = -1;
         if (eng->renderCachedFrame(target, true, &cachedPts)) {
             eng->lastPtsUs = cachedPts;
+            eng->lastManualStepDirection = -1;
             stats[0] = cachedPts;
             stats[1] = nowUs() - t0;
             stats[7] = 1;
@@ -1119,6 +1124,7 @@ stats[19] = eng->diagInputStatus;
                 eng->lastPtsUs = pts;
             }
         }
+        if (ok) eng->lastManualStepDirection = -1;
         stats[0] = ok ? pts : -1;
         stats[1] = nowUs() - t0;
         stats[3] = eos ? 1 : 0;
@@ -1271,8 +1277,23 @@ stats[19] = eng->diagInputStatus;
         }
     } else {
         eng->lastPlayWallUs = 0;
-        ok = eng->decodeNextFrame(env, false, &pts, &eos);
+        const bool reversingToForward = (dir > 0 && eng->lastManualStepDirection < 0);
+        int64_t forwardTargetUs = -1;
+        if (reversingToForward) {
+            forwardTargetUs = std::max<int64_t>(0, eng->lastPtsUs + eng->frameDeltaUs);
+            // A reverse cache hit does not move the MediaCodec/Extractor cursor.
+            // Reposition once at the direction boundary, and discard GOP preroll
+            // so the first forward step cannot flash an older keyframe.
+            AMediaExtractor_seekTo(eng->extractor, forwardTargetUs, AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC);
+            AMediaCodec_flush(eng->codec);
+            eng->inputEos = false;
+            eng->outputEos = false;
+        }
+        ok = reversingToForward
+            ? eng->decodeNextFrame(env, false, &pts, &eos, true, -1, forwardTargetUs, 250, 2000, 0)
+            : eng->decodeNextFrame(env, false, &pts, &eos);
         decodedFrames = ok ? 1 : 0;
+        if (ok) eng->lastManualStepDirection = 1;
     }
     stats[0] = pts;
     stats[1] = nowUs() - t0;
