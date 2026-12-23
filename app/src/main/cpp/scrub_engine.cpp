@@ -1068,12 +1068,9 @@ stats[19] = eng->diagInputStatus;
             ++eng->playbackQueueUnderflows;
         }
 
-        // Keep two frames ready after an underflow so the next presentation
-        // does not depend on another decoder poll completing inside one vsync.
-        // In steady state, prepare only one frame per presentation to preserve 1:1
-        // decode/present cadence. Extra prefill is used only when the queue was empty.
-        const size_t desiredReadyDepth = hadReadyFrame ? eng->maxPlaybackReadyFrames : 2;
-        while (eng->playbackReadyFrames.size() < desiredReadyDepth &&
+        // Prepare the next frame after presentation. This is one frame ahead and
+        // bounded to 12ms; a missing output never blocks presentation of a ready frame.
+        if (eng->playbackReadyFrames.size() < eng->maxPlaybackReadyFrames &&
             !eng->outputEos && eng->latestSerial.load(std::memory_order_acquire) == requestSerial) {
             const int64_t nextTargetUs = eng->lastPtsUs >= 0
                 ? eng->lastPtsUs + std::max<int64_t>(33333, eng->frameDeltaUs)
@@ -1083,11 +1080,10 @@ stats[19] = eng->diagInputStatus;
             const bool prepared = eng->decodeNextFrame(
                 env, true, &preparedPts, &prepareEos, false, -1, nextTargetUs, 16, 0, 12000);
             eos = prepareEos;
-            if (!prepared || preparedPts < 0 ||
-                eng->latestSerial.load(std::memory_order_acquire) != requestSerial) {
-                break;
+            if (prepared && preparedPts >= 0 &&
+                eng->latestSerial.load(std::memory_order_acquire) == requestSerial) {
+                eng->storeCurrentOesInPlaybackQueue(preparedPts);
             }
-            if (!eng->storeCurrentOesInPlaybackQueue(preparedPts)) break;
         }
         eng->lastPlayWallUs = tickUs;
         if (!hadReadyFrame && !eos && eng->playbackReadyFrames.empty()) {
