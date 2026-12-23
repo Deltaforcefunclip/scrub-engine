@@ -3447,7 +3447,7 @@ jobs:
           start = s.find("    bool decodeNextFrame(")
           if start < 0 or s.find("    bool decodeNextFrame(", start + 1) >= 0:
               raise SystemExit("decodeNextFrame function start is missing or ambiguous")
-          end = s.find("\n    void destroy", start)
+          end = s.find("\n    void destroy(", start)
           if end < 0:
               raise SystemExit("decodeNextFrame function end marker is missing")
           old = s[start:end]
