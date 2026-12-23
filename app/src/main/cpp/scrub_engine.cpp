@@ -115,7 +115,7 @@ public:
     ANativeWindow* window = nullptr;
     std::thread::id glOwnerThread;
     bool glOwnerThreadSet = false;
-    uint64_t diagGlOwnerViolations = 0;
+    std::atomic<uint64_t> diagGlOwnerViolations{0};
     int64_t diagLastReadyAgeUs = 0;
     int64_t diagMaxReadyAgeUs = 0;
     int64_t diagLastPresentDurationUs = 0;
@@ -206,7 +206,7 @@ public:
             const size_t ownerId = std::hash<std::thread::id>{}(glOwnerThread);
             LOGE("GL_THREAD_VIOLATION op=%s current=%zu owner=%zu count=%llu",
                  operation, currentId, ownerId,
-                 (unsigned long long)diagGlOwnerViolations);
+                 (unsigned long long)diagGlOwnerViolations.load(std::memory_order_relaxed));
         }
     }
 
@@ -353,7 +353,7 @@ public:
                  (long long)playbackPresentedFrames, playbackReadyFrames.size(),
                  (long long)diagLastReadyAgeUs, (long long)diagMaxReadyAgeUs,
                  (long long)diagLastPresentDurationUs, (long long)diagMaxPresentDurationUs,
-                 ownerId, (unsigned long long)diagGlOwnerViolations);
+                 ownerId, (unsigned long long)diagGlOwnerViolations.load(std::memory_order_relaxed));
         }
         return true;
     }
