@@ -79,7 +79,9 @@ data class FrameStepResult(
     val decoderResumeSuccess: Int = 0,
     val decoderResumeFailures: Int = 0,
     val decoderResumeTargetUs: Long = -1L,
-    val decoderResumeFirstOutputPtsUs: Long = -1L
+    val decoderResumeFirstOutputPtsUs: Long = -1L,
+    val presentedAtNs: Long = 0L,
+    val decodedFrames: Int = 0
 )
 
 data class TimelineClip(

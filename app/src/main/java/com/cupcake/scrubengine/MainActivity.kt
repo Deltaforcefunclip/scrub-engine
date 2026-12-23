@@ -25,6 +25,7 @@ import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.util.LruCache
 import android.util.TypedValue
+import android.view.Choreographer
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
@@ -97,11 +98,32 @@ class MainActivity : AppCompatActivity() {
     private var holdDirection = 0
     private var lastPlayStepWallMs = 0L
     private var lastPlaybackUiUpdateWallMs = 0L
+    private var nextPlaybackFrameDeadlineNs = 0L
+    private var playbackRequestInFlight = false
+    private var playbackRetryPending = false
+    private val playbackFrameCallback = Choreographer.FrameCallback { frameTimeNs ->
+        if (!isPlaying) return@FrameCallback
+        if (nextPlaybackFrameDeadlineNs == 0L) nextPlaybackFrameDeadlineNs = frameTimeNs
+        if (frameTimeNs >= nextPlaybackFrameDeadlineNs) {
+            do { nextPlaybackFrameDeadlineNs += 33_333_333L }
+            while (nextPlaybackFrameDeadlineNs <= frameTimeNs)
+            if (!playbackRequestInFlight && !playbackRetryPending) runNextPlayFrame()
+        }
+        if (isPlaying) Choreographer.getInstance().postFrameCallback(playbackFrameCallback)
+    }
+    private fun schedulePlaybackRetry() {
+        if (!isPlaying || playbackRetryPending) return
+        playbackRetryPending = true
+        handler.postDelayed(playRunnable, 2L)
+    }
     private var lastPlaybackHudUpdateWallMs = 0L
     private var lastHoldPtsMs = -1L
 
     private val stepRunnable = Runnable { runNextHoldStep() }
-    private val playRunnable = Runnable { runNextPlayFrame() }
+    private val playRunnable = Runnable {
+        playbackRetryPending = false
+        runNextPlayFrame()
+    }
 
     // UI refs
     private lateinit var previewBox: FrameLayout
@@ -1122,7 +1144,10 @@ class MainActivity : AppCompatActivity() {
         isPlaying = true
         btnPlay.setIconType(IconView.Type.PAUSE)
         lastPlayStepWallMs = SystemClock.elapsedRealtime()
-        runNextPlayFrame()
+        nextPlaybackFrameDeadlineNs = 0L
+        playbackRequestInFlight = false
+        playbackRetryPending = false
+        Choreographer.getInstance().postFrameCallback(playbackFrameCallback)
     }
 
     private fun stopPlayback() {
@@ -1131,13 +1156,17 @@ class MainActivity : AppCompatActivity() {
         playbackAudio.pause()
         if (!isPlaying) return
         isPlaying = false
+        Choreographer.getInstance().removeFrameCallback(playbackFrameCallback)
         handler.removeCallbacks(playRunnable)
+        nextPlaybackFrameDeadlineNs = 0L
+        playbackRequestInFlight = false
+        playbackRetryPending = false
         btnPlay.setIconType(IconView.Type.PLAY)
     }
 
     private fun runNextPlayFrame() {
         diagnostics.tracePlayLoopEntry()
-        if (!isPlaying) return
+        if (!isPlaying || playbackRequestInFlight || playbackRetryPending) return
         val eng = engine ?: return stopPlayback()
         val list = placements()
         if (list.isEmpty()) return stopPlayback()
@@ -1157,6 +1186,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         val activePl = pl
+        playbackRequestInFlight = true
+        diagnostics.recordPlayRequest(System.nanoTime())
 
         playbackAudio.play(activePl.clip.sourceKey, activePl.clip.uri, fallbackSourceMs)
         val stepStartWall = SystemClock.elapsedRealtime()
@@ -1170,12 +1201,13 @@ class MainActivity : AppCompatActivity() {
             fallbackSourceMs = fallbackSourceMs,
             onClipInfo = { applyClipInfoUpdate(activePl.clip.sourceKey, it) },
             onResult = { res ->
+                playbackRequestInFlight = false
                 diagnostics.tracePlayStepCallback(!isPlaying)
                 if (!isPlaying) return@stepFrameInClip
                 // A single non-blocking decoder poll may only feed input and have
                 // no output ready yet. Retry asynchronously instead of stopping.
                 if (!res.success && !res.isEos && res.renderedPtsMs < 0L) {
-                    handler.postDelayed(playRunnable, 2L)
+                    schedulePlaybackRetry()
                     return@stepFrameInClip
                 }
                 val outSourceMs = res.renderedPtsMs
@@ -1189,7 +1221,7 @@ class MainActivity : AppCompatActivity() {
                     diagnostics.tracePlayPendingRetry()
                     playbackPendingRetries++
                     if (playbackPendingRetries <= 90) {
-                        handler.postDelayed(playRunnable, 2L)
+                        schedulePlaybackRetry()
                         return@stepFrameInClip
                     }
                 } else if (outSourceMs >= 0L) {
@@ -1197,6 +1229,7 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 if (outSourceMs >= 0L) {
+                    if (res.presentedAtNs > 0L) diagnostics.recordPresentedFrame(res.presentedAtNs)
                     diagnostics.recordPlaybackFrame(System.nanoTime(), res.workerQueueMs, res.nativeWallMs, res.decodeMs, res.mainCallbackWaitMs, res.decoderInputWaitMs, res.decoderOutputWaitMs, res.decoderReleaseMs, res.decoderRenderMs, res.decoderInputBufferMs, res.decoderSampleReadMs, res.decoderQueueInputMs, res.decoderExtractorAdvanceMs)
                     val mapped = (activePl.timelineStartMs + (outSourceMs - activePl.clip.sourceInMs))
                         .coerceIn(activePl.timelineStartMs, activePl.timelineEndMs)
@@ -1272,7 +1305,7 @@ class MainActivity : AppCompatActivity() {
                         timelineView.setPlayheadMs(playheadMs)
                         updateTimecode(playheadMs)
                         updateOverlayPreview(playheadMs)
-                        handler.postDelayed(playRunnable, 0L)
+                        schedulePlaybackRetry()
                     } else {
                         stopPlayback()
                     }
@@ -1284,10 +1317,8 @@ class MainActivity : AppCompatActivity() {
                     return@stepFrameInClip
                 }
 
-                val targetDelta = maxOf(33L, activePl.clip.frameDeltaMs)
-                val delay = (targetDelta - wallElapsed).coerceAtLeast(0L)
                 lastPlayStepWallMs = SystemClock.elapsedRealtime()
-                handler.postDelayed(playRunnable, delay)
+                // Next PLAY_FRAME is driven by the fixed Choreographer 30fps deadline.
             }
         )
     }
@@ -2041,8 +2072,36 @@ class MainActivity : AppCompatActivity() {
         private var playStepCallbacks = 0L
         private var playPendingRetries = 0L
         private var playStoppedCallbacks = 0L
+        private var lastPlayRequestNs = 0L
+        private var lastPresentedNs = 0L
+        private var presentedFrameCount = 0L
+        private val playRequestIntervalsMs = ArrayList<Float>(400)
+        private val presentedIntervalsMs = ArrayList<Float>(400)
 
         fun eventCount(): Int = synchronized(lock) { events.size }
+
+        fun recordPlayRequest(nowNs: Long) {
+            synchronized(lock) {
+                if (lastPlayRequestNs > 0L && nowNs > lastPlayRequestNs) {
+                    if (playRequestIntervalsMs.size >= 400) playRequestIntervalsMs.removeAt(0)
+                    playRequestIntervalsMs.add((nowNs - lastPlayRequestNs) / 1_000_000f)
+                }
+                lastPlayRequestNs = nowNs
+            }
+        }
+
+        fun recordPresentedFrame(presentedAtNs: Long) {
+            synchronized(lock) {
+                if (lastPresentedNs > 0L && presentedAtNs > lastPresentedNs) {
+                    if (presentedIntervalsMs.size >= 400) presentedIntervalsMs.removeAt(0)
+                    presentedIntervalsMs.add((presentedAtNs - lastPresentedNs) / 1_000_000f)
+                }
+                if (presentedAtNs > lastPresentedNs) {
+                    lastPresentedNs = presentedAtNs
+                    presentedFrameCount++
+                }
+            }
+        }
 
         fun tracePlayLoopEntry() { synchronized(lock) { playLoopEntries++ } }
         fun tracePlayStepRequest() { synchronized(lock) { playStepRequests++ } }
@@ -2050,7 +2109,19 @@ class MainActivity : AppCompatActivity() {
         fun tracePlayPendingRetry() { synchronized(lock) { playPendingRetries++ } }
 
         fun reset() {
-            synchronized(lock) { events.clear(); playLoopEntries = 0L; playStepRequests = 0L; playStepCallbacks = 0L; playPendingRetries = 0L; playStoppedCallbacks = 0L }
+            synchronized(lock) {
+                events.clear()
+                playLoopEntries = 0L
+                playStepRequests = 0L
+                playStepCallbacks = 0L
+                playPendingRetries = 0L
+                playStoppedCallbacks = 0L
+                lastPlayRequestNs = 0L
+                lastPresentedNs = 0L
+                presentedFrameCount = 0L
+                playRequestIntervalsMs.clear()
+                presentedIntervalsMs.clear()
+            }
             synchronized(pipelineEvents) { pipelineEvents.clear() }
             synchronized(pauseEvents) { pauseEvents.clear(); activePause = null }
         }
@@ -2240,8 +2311,35 @@ stage("Main callback wait", pipelineSnap.map { it.callbackWaitMs })
             }
             sb.appendLine()
 
-            val playTrace = synchronized(lock) { "loop=$playLoopEntries request=$playStepRequests callback=$playStepCallbacks retry=$playPendingRetries stopped=$playStoppedCallbacks" }
-            sb.appendLine("  PLAY_FRAME control: $playTrace")
+            val traceSnapshot = synchronized(lock) {
+                Triple(
+                    "loop=$playLoopEntries request=$playStepRequests callback=$playStepCallbacks retry=$playPendingRetries stopped=$playStoppedCallbacks",
+                    playRequestIntervalsMs.toList(),
+                    Pair(presentedFrameCount, presentedIntervalsMs.toList())
+                )
+            }
+            sb.appendLine("  PLAY_FRAME control: ${traceSnapshot.first}")
+            fun appendIntervalStats(label: String, values: List<Float>) {
+                if (values.isEmpty()) {
+                    sb.appendLine("  $label: belum ada data")
+                } else {
+                    val sorted = values.sorted()
+                    val avg = sorted.average()
+                    val p95 = sorted[((sorted.size - 1) * 0.95).roundToInt().coerceIn(0, sorted.lastIndex)]
+                    sb.appendLine("  $label: avg=${"%.1f".format(avg)}ms p95=${"%.1f".format(p95)}ms max=${"%.1f".format(sorted.last())}ms")
+                }
+            }
+            sb.appendLine("[FRAME PACING & PRESENTATION]")
+            appendIntervalStats("Jarak request PLAY_FRAME", traceSnapshot.second)
+            val shownGaps = traceSnapshot.third.second
+            if (shownGaps.isEmpty()) {
+                sb.appendLine("  Gambar tampil: ${traceSnapshot.third.first} | FPS aktual: belum ada data")
+            } else {
+                val avgGap = shownGaps.average()
+                val actualFps = if (avgGap > 0.0) 1000.0 / avgGap else 0.0
+                sb.appendLine("  Gambar tampil: ${traceSnapshot.third.first} | FPS aktual: ${"%.2f".format(actualFps)}")
+                appendIntervalStats("Jarak antar gambar", shownGaps)
+            }
             sb.appendLine("[STATISTIK PERFORMA]")
             val warnings = mutableListOf<String>()
 

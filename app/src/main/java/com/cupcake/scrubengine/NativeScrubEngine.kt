@@ -36,7 +36,7 @@ class NativeScrubEngine : CupcakeScrubEngine {
     private var cachedClipInfo: VideoClipInfo? = null
     private val infoBuffer = LongArray(6)
     private val scrubStatsBuffer = LongArray(9)
-    private val stepStatsBuffer = LongArray(31)
+    private val stepStatsBuffer = LongArray(33)
 
     private data class PendingScrubRequest(
         val appContext: Context,
@@ -376,7 +376,9 @@ class NativeScrubEngine : CupcakeScrubEngine {
                     cacheHit = frameCacheHit,
                     cachedCount = frameCachedCount,
                     switchedClip = true,
-                    clipSwitchMs = switchMs
+                    clipSwitchMs = switchMs,
+                    presentedAtNs = stepStatsBuffer[31],
+                    decodedFrames = stepStatsBuffer[32].toInt()
                 )
                 mainHandler.post { onResult(res) }
                 return@execute
@@ -427,7 +429,10 @@ class NativeScrubEngine : CupcakeScrubEngine {
                 decoderResumeSuccess = stepStatsBuffer[27].toInt(),
                 decoderResumeFailures = stepStatsBuffer[28].toInt(),
                 decoderResumeTargetUs = stepStatsBuffer[29],
-                decoderResumeFirstOutputPtsUs = stepStatsBuffer[30]            )
+                decoderResumeFirstOutputPtsUs = stepStatsBuffer[30],
+                presentedAtNs = stepStatsBuffer[31],
+                decodedFrames = stepStatsBuffer[32].toInt()
+            )
             mainHandler.post {
                 val callbackWaitMs = (System.nanoTime() - postNs) / 1_000_000f
                 onResult(res.copy(

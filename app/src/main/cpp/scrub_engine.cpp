@@ -153,6 +153,7 @@ public:
     int64_t lastPlayWallUs = 0;
     bool resumeCatchupPending = false;
     int64_t resumeCatchupTargetUs = -1;
+    bool playbackHasHiddenFrame = false;
     bool inputEos = false;
     int64_t diagInputWaitUs = 0;
     int32_t diagResumeRequests = 0;
@@ -270,6 +271,7 @@ public:
         clearCache();
         videoTrackIndex = -1;
         lastPtsUs = -1;
+        playbackHasHiddenFrame = false;
         inputEos = false;
         outputEos = false;
         needsResync = false;
@@ -787,7 +789,7 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeStepFrame(
     } stepFlightGuard{eng};
     eng->activeStepSerial.store(eng->latestSerial.load(std::memory_order_relaxed), std::memory_order_relaxed);
     int64_t t0 = nowUs();
-    jlong stats[31] = {-1, 0, 0, 0, 0, 0, 0, 0, (jlong)eng->frameCache.size(), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -999, -999, 0, 0, -1, -1};
+    jlong stats[33] = {-1, 0, 0, 0, 0, 0, 0, 0, (jlong)eng->frameCache.size(), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -999, -999, 0, 0, -1, -1};
     eng->diagInputWaitUs = 0;
     eng->diagOutputWaitUs = 0;
     eng->diagReleaseUs = 0;
@@ -847,7 +849,7 @@ stats[19] = eng->diagInputStatus;
     stats[28] = eng->diagResumeFailures;
     stats[29] = eng->diagResumeTargetUs;
     stats[30] = eng->diagResumeFirstOutputPtsUs;
-    env->SetLongArrayRegion(outStats, 0, 31, stats);
+    env->SetLongArrayRegion(outStats, 0, 33, stats);
             return JNI_TRUE;
         }
         // Refill the GOP forward to the exact reverse target. Returning the first
@@ -969,20 +971,46 @@ stats[19] = eng->diagInputStatus;
             : (eng->lastPtsUs >= 0 ? eng->lastPtsUs + elapsedUs : -1);
         int64_t candidatePts = -1;
         bool frameEos = false;
-        // One native call may consume several stale decoder outputs, but it
-        // stops at the first frame aligned with the playback clock or after 12ms.
-        ok = eng->decodeNextFrame(
-            env, true, &candidatePts, &frameEos, true, -1, playTargetUs, 128, 0, 12000);
-        eos = frameEos;
+        const bool sourceIs60Fps = eng->frameDeltaUs > 0 && eng->frameDeltaUs <= 20000;
+        if (sourceIs60Fps) {
+            // One 30fps tick consumes two sequential 60fps frames.
+            // The first updates SurfaceTexture only; the second is presented.
+            if (!eng->playbackHasHiddenFrame) {
+                int64_t hiddenPts = -1;
+                bool hiddenEos = false;
+                const bool hiddenOk = eng->decodeNextFrame(
+                    env, true, &hiddenPts, &hiddenEos, false, -1, -1, 128, 0, 12000);
+                eos = hiddenEos;
+                if (hiddenOk) {
+                    eng->playbackHasHiddenFrame = true;
+                    ++decodedFrames;
+                }
+            }
+            if (eng->playbackHasHiddenFrame && !eos) {
+                ok = eng->decodeNextFrame(
+                    env, true, &candidatePts, &frameEos, true, -1, -1, 128, 0, 12000);
+                eos = frameEos;
+                if (ok) {
+                    eng->playbackHasHiddenFrame = false;
+                    ++decodedFrames;
+                }
+            }
+        } else {
+            ok = eng->decodeNextFrame(
+                env, true, &candidatePts, &frameEos, true, -1, playTargetUs, 128, 0, 12000);
+            eos = frameEos;
+            decodedFrames = ok ? 1 : 0;
+        }
         if (ok) {
             pts = candidatePts;
-            decodedFrames = 1;
             if (resumeCatchup) {
                 eng->resumeCatchupPending = false;
                 ++eng->diagResumeSuccess;
             }
+            stats[31] = nowUs() * 1000; // monotonic timestamp after EGL presentation
+            stats[32] = decodedFrames;
+            eng->lastPlayWallUs = tickUs;
         }
-                if (ok) eng->lastPlayWallUs = tickUs;
     } else {
         eng->lastPlayWallUs = 0;
         ok = eng->decodeNextFrame(env, false, &pts, &eos);
