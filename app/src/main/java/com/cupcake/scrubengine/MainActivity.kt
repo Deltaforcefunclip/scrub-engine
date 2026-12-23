@@ -101,16 +101,19 @@ class MainActivity : AppCompatActivity() {
     private var nextPlaybackFrameDeadlineNs = 0L
     private var playbackRequestInFlight = false
     private var playbackRetryPending = false
-    private val playbackFrameCallback = Choreographer.FrameCallback { frameTimeNs ->
-        if (!isPlaying) return@FrameCallback
-        if (nextPlaybackFrameDeadlineNs == 0L) nextPlaybackFrameDeadlineNs = frameTimeNs
-        if (frameTimeNs >= nextPlaybackFrameDeadlineNs) {
-            do { nextPlaybackFrameDeadlineNs += 33_333_333L }
-            while (nextPlaybackFrameDeadlineNs <= frameTimeNs)
-            if (!playbackRequestInFlight && !playbackRetryPending) runNextPlayFrame()
+    private val playbackFrameCallback: Choreographer.FrameCallback =
+        object : Choreographer.FrameCallback {
+            override fun doFrame(frameTimeNs: Long) {
+                if (!isPlaying) return
+                if (nextPlaybackFrameDeadlineNs == 0L) nextPlaybackFrameDeadlineNs = frameTimeNs
+                if (frameTimeNs >= nextPlaybackFrameDeadlineNs) {
+                    do { nextPlaybackFrameDeadlineNs += 33_333_333L }
+                    while (nextPlaybackFrameDeadlineNs <= frameTimeNs)
+                    if (!playbackRequestInFlight && !playbackRetryPending) runNextPlayFrame()
+                }
+                if (isPlaying) Choreographer.getInstance().postFrameCallback(this)
+            }
         }
-        if (isPlaying) Choreographer.getInstance().postFrameCallback(playbackFrameCallback)
-    }
     private fun schedulePlaybackRetry() {
         if (!isPlaying || playbackRetryPending) return
         playbackRetryPending = true
