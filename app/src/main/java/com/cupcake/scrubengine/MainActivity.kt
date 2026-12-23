@@ -93,13 +93,13 @@ class MainActivity : AppCompatActivity() {
 
     // Playback & frame hold
     private val playbackAudio by lazy { PlaybackAudioController(applicationContext) }
-    private var isPlaying = false
+    @Volatile private var isPlaying = false
     private var playbackPendingRetries = 0
     private var holdDirection = 0
     private var lastPlayStepWallMs = 0L
     private var lastPlaybackUiUpdateWallMs = 0L
     private var nextPlaybackFrameDeadlineNs = 0L
-    private var playbackRequestInFlight = false
+    @Volatile private var playbackRequestInFlight = false
     private var playbackRetryPending = false
     private val playbackFrameCallback: Choreographer.FrameCallback =
         object : Choreographer.FrameCallback {
@@ -1203,8 +1203,12 @@ class MainActivity : AppCompatActivity() {
             direction = 3,
             fallbackSourceMs = fallbackSourceMs,
             onClipInfo = { applyClipInfoUpdate(activePl.clip.sourceKey, it) },
-            onResult = { res ->
+            onWorkerComplete = {
+                // Decoder worker releases the in-flight gate before UI delivery.
+                // Choreographer can request the next frame even if UI bookkeeping lags.
                 playbackRequestInFlight = false
+            },
+            onResult = { res ->
                 diagnostics.tracePlayStepCallback(!isPlaying)
                 if (!isPlaying) return@stepFrameInClip
                 // A single non-blocking decoder poll may only feed input and have
