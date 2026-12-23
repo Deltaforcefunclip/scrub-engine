@@ -151,7 +151,7 @@ public:
     size_t maxCacheFrames = 42; // ~190MB untuk 1080x1080 RGBA
     // Playback-ready frames are isolated from the long-lived scrub cache.
     std::deque<CachedFrame> playbackReadyFrames;
-    size_t maxPlaybackReadyFrames = 2;
+    size_t maxPlaybackReadyFrames = 3;
     int64_t playbackQueueSerial = -1;
     int64_t playbackQueueUnderflows = 0;
     int64_t playbackPreparedFrames = 0;
@@ -296,10 +296,12 @@ public:
         if (playbackReadyFrames.empty()) return false;
         CachedFrame frame = playbackReadyFrames.front();
         playbackReadyFrames.pop_front();
+        const int64_t renderStartUs = nowUs();
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         glViewport(0, 0, ANativeWindow_getWidth(window), ANativeWindow_getHeight(window));
         drawQuad(prog2d, GL_TEXTURE_2D, frame.texId, false);
         eglSwapBuffers(eglDisplay, eglSurface);
+        diagRenderUs += nowUs() - renderStartUs;
         *outPtsUs = frame.ptsUs;
         if (frame.texId != 0) glDeleteTextures(1, &frame.texId);
         ++playbackPresentedFrames;
@@ -1048,17 +1050,40 @@ stats[19] = eng->diagInputStatus;
 
         const int64_t tickUs = nowUs();
         const bool resumeCatchup = eng->resumeCatchupPending;
-        if (!resumeCatchup && eng->lastPlayWallUs <= 0) eng->lastPlayWallUs = tickUs;
+        const bool startingPlayback = eng->lastPlayWallUs <= 0;
 
-        // Present only a frame that was fully copied into the dedicated ready queue.
-        // Scrub-cache entries are never eligible for PLAY_FRAME presentation.
+        // Prime the ready queue before the first presentation. This is a one-time
+        // startup fill; normal playback replenishes at most one frame per tick.
+        if (startingPlayback && eng->playbackReadyFrames.empty() && !eng->outputEos &&
+            eng->latestSerial.load(std::memory_order_acquire) == requestSerial) {
+            int64_t nextTargetUs = resumeCatchup
+                ? eng->resumeCatchupTargetUs
+                : (eng->lastPtsUs >= 0
+                    ? eng->lastPtsUs + std::max<int64_t>(33333, eng->frameDeltaUs)
+                    : -1);
+            for (int fill = 0; fill < 3 &&
+                 eng->playbackReadyFrames.size() < eng->maxPlaybackReadyFrames &&
+                 !eng->outputEos &&
+                 eng->latestSerial.load(std::memory_order_acquire) == requestSerial; ++fill) {
+                int64_t preparedPts = -1;
+                bool prepareEos = false;
+                const bool prepared = eng->decodeNextFrame(
+                    env, true, &preparedPts, &prepareEos, false, -1, nextTargetUs, 16, 0, 25000);
+                eos = eos || prepareEos;
+                if (!prepared || preparedPts < 0) break;
+                if (!eng->storeCurrentOesInPlaybackQueue(preparedPts)) break;
+                nextTargetUs = preparedPts + std::max<int64_t>(33333, eng->frameDeltaUs);
+            }
+        }
+
+        // Present only a frame fully copied into the dedicated ready queue.
         int64_t presentedPts = -1;
         const bool hadReadyFrame = eng->presentPlaybackReadyFrame(&presentedPts);
         if (hadReadyFrame) {
             pts = presentedPts;
             eng->lastPtsUs = presentedPts;
             ++decodedFrames;
-            stats[31] = nowUs() * 1000; // monotonic timestamp immediately after EGL presentation
+            stats[31] = nowUs() * 1000;
             stats[32] = 1;
             if (resumeCatchup) {
                 eng->resumeCatchupPending = false;
@@ -1068,18 +1093,22 @@ stats[19] = eng->diagInputStatus;
             ++eng->playbackQueueUnderflows;
         }
 
-        // Prepare the next frame after presentation. This is one frame ahead and
-        // bounded to 12ms; a missing output never blocks presentation of a ready frame.
+        // Continuous bounded refill: keep the decoder one frame ahead without
+        // tying frame consumption to the number of frames decoded in this tick.
         if (eng->playbackReadyFrames.size() < eng->maxPlaybackReadyFrames &&
-            !eng->outputEos && eng->latestSerial.load(std::memory_order_acquire) == requestSerial) {
-            const int64_t nextTargetUs = eng->lastPtsUs >= 0
-                ? eng->lastPtsUs + std::max<int64_t>(33333, eng->frameDeltaUs)
-                : (resumeCatchup ? eng->resumeCatchupTargetUs : -1);
+            !eng->outputEos &&
+            eng->latestSerial.load(std::memory_order_acquire) == requestSerial) {
+            const int64_t nextTargetUs = eng->playbackReadyFrames.empty()
+                ? (eng->lastPtsUs >= 0
+                    ? eng->lastPtsUs + std::max<int64_t>(33333, eng->frameDeltaUs)
+                    : (resumeCatchup ? eng->resumeCatchupTargetUs : -1))
+                : eng->playbackReadyFrames.back().ptsUs +
+                    std::max<int64_t>(33333, eng->frameDeltaUs);
             int64_t preparedPts = -1;
             bool prepareEos = false;
             const bool prepared = eng->decodeNextFrame(
-                env, true, &preparedPts, &prepareEos, false, -1, nextTargetUs, 16, 0, 12000);
-            eos = prepareEos;
+                env, true, &preparedPts, &prepareEos, false, -1, nextTargetUs, 16, 0, 20000);
+            eos = eos || prepareEos;
             if (prepared && preparedPts >= 0 &&
                 eng->latestSerial.load(std::memory_order_acquire) == requestSerial) {
                 eng->storeCurrentOesInPlaybackQueue(preparedPts);
