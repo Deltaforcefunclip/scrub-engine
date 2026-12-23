@@ -98,3 +98,57 @@ Snapshot native kini diambil melalui `CupcakeNativeScrubWorker`, bukan dengan me
 Pengambilan snapshot bersifat asynchronous agar UI tidak menunggu worker. Laporan awal akan diperbarui otomatis setelah snapshot tersedia. Array statistik PLAY_FRAME yang sudah ada tidak diubah.
 
 Instrumentasi ini tetap observasional: tidak memindahkan EGL context, SurfaceTexture, decoder, atau scheduler ke thread lain. Tahap B belum dimulai.
+
+## Audit kode native lanjutan — sebelum Stage B
+
+Audit lanjutan dilakukan pada scrub_engine.cpp dan NativeScrubEngine.kt. Belum ada perubahan runtime.
+
+### Jalur frame yang sudah dipastikan
+
+1. CupcakeNativeScrubWorker adalah executor serial tunggal untuk operasi engine JNI utama: open/close clip, attach/detach surface, scrub, step, playback, snapshot diagnostik, dan destroy.
+2. nativeOnFrameAvailable hanya menaikkan counter atomik dari callback CupcakeFrameCb. Callback ini tidak menjalankan operasi GL.
+3. Pada jalur playback, nativeStepFrame(direction=3) menjalankan decode/preparation dan present secara berurutan pada worker yang sama.
+4. decodeNextFrame(..., present=false) melakukan SurfaceTexture.updateTexImage() dan membaca transform matrix pada context GL milik worker. Setelah itu OES disalin ke texture 2D oleh storeCurrentOesInPlaybackQueue().
+5. presentPlaybackReadyFrame() mengambil texture 2D dari FIFO, menggambar ke EGL window surface, swap buffer, lalu langsung menghapus texture. Kepemilikan texture saat ini sederhana karena producer dan consumer masih satu thread.
+6. Refill normal dibatasi maksimal satu frame per tick dengan budget decode sekitar 20 ms; startup mengisi sampai tiga frame dengan budget per decode sekitar 25 ms. Ini harus tetap terukur terpisah dari pekerjaan presentation.
+
+### Temuan lifecycle yang menjadi blocker Stage B
+
+**A. detach -> close/destroy belum menjamin context current saat cleanup texture.**
+
+nativeDetachSurface() melakukan eglMakeCurrent(...NO_CONTEXT) dan menghancurkan EGL window surface. Namun nativeCloseClip() / nativeDestroy() memanggil closeClipOnly() yang menghapus texture cache dan playback queue melalui glDeleteTextures(). Jika cleanup terjadi setelah detach, tidak ada jaminan context masih current. Sebelum Stage B, cleanup resource GL harus dijadwalkan ketika context valid/current atau dilakukan melalui context cleanup yang eksplisit (misalnya pbuffer/worker shutdown yang terkontrol). Jangan mengandalkan GL delete tanpa context.
+
+**B. Attach surface mengganti native window sebelum EGL surface lama dibersihkan.**
+
+nativeAttachSurface() melepas ANativeWindow lama lalu membuat window baru, sedangkan initEglIfNeeded() baru melepas EGL surface lama. Stage B harus memakai urutan teardown yang eksplisit: hentikan consumer, lepaskan EGL window surface lama pada pemiliknya, baru lepaskan native window dan buat surface baru. Jangan membawa urutan lama ke dua-thread lifecycle.
+
+**C. Pembatalan serial masih memiliki akses lintas-thread ke state non-atomic.**
+
+nativeUpdateLatestSerial() dipanggil langsung dari jalur Kotlin pembatalan, bukan selalu dari executor worker. Fungsi ini menulis lastPlayWallUs selain latestSerial yang atomic. Worker playback juga membaca/menulis lastPlayWallUs. Ini berpotensi menjadi data race. Stage B perlu membatasi fungsi pembatalan lintas-thread pada atomic cancellation token saja; perubahan state playback harus dilakukan worker/pemilik state.
+
+**D. Objek queue saat ini tidak thread-safe dan tidak boleh langsung dipakai lintas-thread.**
+
+playbackReadyFrames adalah std::deque biasa, dan counter diagnostik/PTS terkait juga bukan atomic. Setelah pemisahan thread, producer tidak boleh menulis/menghapus deque yang sedang dibaca consumer. Gunakan mailbox dengan mutex/condition atau pola single-producer/single-consumer yang benar, termasuk ownership token untuk texture dan serial.
+
+**E. Texture dihapus segera setelah swap pada jalur lama.**
+
+presentPlaybackReadyFrame() menghapus texture sesudah eglSwapBuffers(). Pada shared context, return dari eglSwapBuffers() bukan izin bagi producer untuk mendaur ulang texture yang masih mungkin dipakai GPU. Setiap slot harus punya status producer-ready, consumer-in-flight, dan released; reclamation harus menunggu fence/retirement yang valid. Jangan sekadar memindahkan glDeleteTextures() ke decoder thread.
+
+**F. Destroy saat ini mengasumsikan GL resource dapat langsung dihapus.**
+
+destroy() memanggil closeClipOnly() sebelum melepas program, FBO, texture, context, dan display. Pada desain baru, shutdown harus berurutan: blokir request baru, invalidasi serial, hentikan dan join presentation thread, pastikan mailbox kosong dan seluruh texture dikembalikan, cleanup resource pada context yang benar, lalu hancurkan shared context/display. Tidak boleh ada callback frame yang masih dapat menyentuh handle setelah destroy.
+
+### Urutan implementasi yang dipilih
+
+Tahap B tidak akan memindahkan seluruh EGL owner sekaligus. Urutan aman yang dipilih:
+
+1. **B0 — rapikan lifecycle satu-thread terlebih dahulu:** perbaiki urutan attach/detach/close/destroy dan pastikan cleanup GL selalu memiliki context valid. Ini harus diuji terhadap pause/resume, detach/reattach, clip switch, dan release.
+2. **B1 — siapkan struktur ownership tanpa thread baru:** definisikan slot texture 2D, serial, PTS, state slot, dan aturan reclaim; jalur lama tetap menjadi consumer.
+3. **B2 — buat shared context dan presentation thread dalam mode feature-gated:** presentation thread memiliki EGL window surface/context sendiri; decoder context tetap menjadi satu-satunya pemilik SurfaceTexture/OES/updateTexImage/copy.
+4. **B3 — aktifkan mailbox terbatas + fence:** maksimal tiga slot, urutan PTS, cancellation serial, dan no-reuse sebelum consumer release.
+5. **B4 — lifecycle barriers dan fallback:** stop/join sebelum surface replacement/destroy; bila EGL sharing/fence tidak tersedia atau gagal, gunakan jalur satu-thread yang sudah tervalidasi.
+6. **B5 — pengujian komparatif:** bandingkan FPS, playback speed, interval request/presentation, underflow, resume first frame, GL errors, dan semua skenario lifecycle terhadap #313/#323.
+
+### Keputusan audit
+
+Belum aman memulai pemindahan presentPlaybackReadyFrame() langsung. Dua blocker terpenting adalah cleanup GL setelah detach dan data race pada pembatalan serial. Karena itu langkah berikutnya adalah B0: mengamankan lifecycle satu-thread tanpa mengubah pacing, decoder, queue depth, atau perilaku playback. Stage B tetap feature-gated sampai fallback lama terbukti utuh.
