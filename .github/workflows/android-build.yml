@@ -2839,6 +2839,41 @@ jobs:
           grep -q 'val late = wallElapsed > (maxOf(33L, activePl.clip.frameDeltaMs) + 10L)' app/src/main/java/com/cupcake/scrubengine/MainActivity.kt
           echo "30 FPS playback pacing and matching late threshold validated."
 
+      - name: Repair generated native resume diagnostics and render branch
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("app/src/main/cpp/scrub_engine.cpp")
+          s = p.read_text()
+          old_capture = """                      if (info.size > 0 && diagResumeStartWallUs > 0 && diagResumeFirstOutputPtsUs < 0) {
+                          diagResumeFirstOutputPtsUs = info.presentationTimeUs;
+                          diagResumeFirstOutputCostUs = nowUs() - diagResumeStartWallUs;
+                      }"""
+          new_capture = """            if (info.size > 0 && diagResumeAttempts > 0 && diagResumeFirstOutputPtsUs < 0) {
+                diagResumeFirstOutputPtsUs = info.presentationTimeUs;
+            }"""
+          if s.count(old_capture) == 1:
+              s = s.replace(old_capture, new_capture, 1)
+          elif s.count(new_capture) != 1:
+              raise SystemExit("Resume output diagnostic capture block mismatch")
+
+          old_render = """                if (present) renderOesToScreen(env);
+                diagRenderUs += nowUs() - renderStartUs;
+                else {"""
+          new_render = """                if (present) {
+                    renderOesToScreen(env);
+                    diagRenderUs += nowUs() - renderStartUs;
+                } else {"""
+          if s.count(old_render) == 1:
+              s = s.replace(old_render, new_render, 1)
+          elif s.count(new_render) != 1:
+              raise SystemExit("Decoder render timing branch mismatch")
+          p.write_text(s)
+          print("Repaired resume output diagnostics and render timing branch.")
+          PY
+          grep -q 'diagResumeAttempts > 0 && diagResumeFirstOutputPtsUs < 0' app/src/main/cpp/scrub_engine.cpp
+          grep -q 'if (present) {' app/src/main/cpp/scrub_engine.cpp
+
       - name: Commit generated source files to branch
         if: github.event_name != 'pull_request'
         env:
