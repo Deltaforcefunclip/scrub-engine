@@ -1155,8 +1155,13 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
         const bool requestStillCurrent =
             eng->latestSerial.load(std::memory_order_acquire) == serial;
         int64_t cachedRenderPts = -1;
+        // A fast flick often lands several GOP frames ahead of the decoder's
+        // bounded progress window. Requiring the decoded frame to be within
+        // two frame intervals of the pointer target turns useful decode work
+        // into a failed preview. Present the newest frame decoded in this
+        // slice instead; SETTLE_EXACT remains responsible for the true landing.
         ok = decodedFrames > 0 && requestStillCurrent &&
-            eng->renderCachedFrame(targetUs, false, &cachedRenderPts);
+            eng->renderCachedFrame(pts, true, &cachedRenderPts);
         if (ok) {
             pts = cachedRenderPts;
             eng->lastPtsUs = cachedRenderPts;
