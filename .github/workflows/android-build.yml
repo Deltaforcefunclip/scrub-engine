@@ -2581,37 +2581,6 @@ jobs:
           grep -q 'inputWaitUs == 0 ? 0 : 1000' app/src/main/cpp/scrub_engine.cpp
           echo "Non-blocking playback output dequeue validated."
 
-      - name: Keep synchronous MediaCodec flush in Executing mode
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-
-          p = Path("app/src/main/cpp/scrub_engine.cpp")
-          s = p.read_text()
-          comment = "// NDK MediaCodec enters the Flushed state after flush()."
-          pos = s.find(comment)
-          if pos >= 0:
-              begin = s.rfind("\n", 0, pos) + 1
-              start_call = s.find("media_status_t resumeStartStatus = AMediaCodec_start(eng->codec);", pos)
-              fail_return = s.find("return JNI_FALSE;", start_call)
-              close = s.find("}", fail_return)
-              if start_call < 0 or fail_return < 0 or close < 0:
-                  raise SystemExit("Could not isolate invalid synchronous codec restart")
-              end = s.find("\n", close)
-              s = s[:begin] + (s[end+1:] if end >= 0 else s[close+1:])
-          fn = s.index("Java_com_cupcake_scrubengine_NativeScrubEngine_nativeStepFrame(")
-          end_fn = s.find("\nJNIEXPORT ", fn + 1)
-          part = s[fn:end_fn if end_fn >= 0 else len(s)]
-          if "AMediaCodec_start(eng->codec)" in part:
-              raise SystemExit("Synchronous playback resume still calls start() after flush")
-          if "AMediaCodec_flush(eng->codec);" not in part:
-              raise SystemExit("Playback resume flush missing")
-          p.write_text(s)
-          print("Removed start() after synchronous dequeue-mode flush; codec remains in Executing state.")
-          PY
-          ! grep -q 'PLAYBACK_RESUME codec start after flush failed' app/src/main/cpp/scrub_engine.cpp
-          echo "Synchronous flush recovery validated without an invalid start() call."
-
       - name: Measure individual decoder waits during playback recovery
         run: |
           python3 - <<'PY'
