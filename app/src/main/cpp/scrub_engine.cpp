@@ -1043,6 +1043,8 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
         eng->outputEos = false;
         eng->needsResync = false;
         eng->resumeNeedsResync = false;
+        eng->scrubForwardSeekPending = false;
+        eng->scrubForwardSeekTargetUs = -1;
         stats[2] = 1;
 
         const int64_t cacheFromUs = std::max<int64_t>(
@@ -1177,8 +1179,8 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
         // Record progress at the end of this slice. The next request must make
         // additional decoder progress before it is allowed to reuse this cursor.
         eng->scrubForwardSeekTargetUs = targetUs;
-        eng->scrubForwardQueuedAtLastCall = eng->diagQueuedBuffers;
-        eng->scrubForwardDequeuedAtLastCall = eng->diagDequeuedBuffers;
+        // Keep the counters captured at the original flush as the progress
+        // baseline. Any queued/dequeued output since then proves the cursor moved.
         LOGI("SCRUB_GOP_CONTINUE_PENDING targetUs=%lld queued=%d dequeued=%d inputStatus=%d outputStatus=%d lastQueuedPtsUs=%lld samplePtsUs=%lld",
              (long long)targetUs, eng->diagQueuedBuffers, eng->diagDequeuedBuffers,
              eng->diagInputStatus, eng->diagOutputStatus,
