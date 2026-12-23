@@ -481,6 +481,8 @@ public:
                int64_t presentAtOrAfterUs = -1, int maxPolls = 250,
                int64_t inputWaitUs = 2000, int64_t budgetUs = 0) {
     if (!codec || !extractor) return false;
+    const int64_t entrySerial = activeStepSerial.load(std::memory_order_acquire);
+    if (entrySerial >= 0 && latestSerial.load(std::memory_order_acquire) != entrySerial) return false;
     const int64_t deadlineUs = budgetUs > 0 ? nowUs() + budgetUs : 0;
               // PLAY_FRAME is an asynchronous automatic forward-step. First take
     // any output that the codec has already produced; queueing more input
@@ -495,6 +497,10 @@ public:
         if (readyOutIdx == AMEDIACODEC_INFO_TRY_AGAIN_LATER) {
             ++diagOutputTimeouts;
         } else if (readyOutIdx >= 0) {
+            if (entrySerial >= 0 && latestSerial.load(std::memory_order_acquire) != entrySerial) {
+                AMediaCodec_releaseOutputBuffer(codec, readyOutIdx, false);
+                return false;
+            }
             if (readyInfo.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM) {
                 outputEos = true;
                 *outEos = true;
@@ -505,6 +511,7 @@ public:
             const int64_t readyReleaseStartUs = nowUs();
             AMediaCodec_releaseOutputBuffer(codec, readyOutIdx, readyRender);
             diagReleaseUs += nowUs() - readyReleaseStartUs;
+            if (entrySerial >= 0 && latestSerial.load(std::memory_order_acquire) != entrySerial) return false;
             if (readyRender) {
                 *outPtsUs = readyInfo.presentationTimeUs;
                 lastPtsUs = readyInfo.presentationTimeUs;
