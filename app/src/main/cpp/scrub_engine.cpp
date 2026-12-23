@@ -778,16 +778,18 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
 
 JNIEXPORT jboolean JNICALL
 Java_com_cupcake_scrubengine_NativeScrubEngine_nativeStepFrame(
-    JNIEnv* env, jobject, jlong handle, jint direction, jlongArray outStats) {
+    JNIEnv* env, jobject, jlong handle, jint direction, jlong requestSerial, jlongArray outStats) {
     auto* eng = reinterpret_cast<NativeScrubEngine*>(handle);
     if (!eng || !eng->codec || !eng->extractor || !eng->window) return JNI_FALSE;
+    // Reject work invalidated while it waited in the Kotlin worker queue.
+    if (eng->latestSerial.load(std::memory_order_acquire) != requestSerial) return JNI_FALSE;
     eng->stepInFlight.store(true, std::memory_order_release);
-    eng->activeStepSerial.store(eng->latestSerial.load(std::memory_order_acquire), std::memory_order_relaxed);
+    eng->activeStepSerial.store(requestSerial, std::memory_order_release);
     struct StepFlightGuard {
         NativeScrubEngine* engine;
         ~StepFlightGuard() { engine->stepInFlight.store(false, std::memory_order_release); }
     } stepFlightGuard{eng};
-    eng->activeStepSerial.store(eng->latestSerial.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    if (eng->latestSerial.load(std::memory_order_acquire) != requestSerial) return JNI_FALSE;
     int64_t t0 = nowUs();
     jlong stats[33] = {-1, 0, 0, 0, 0, 0, 0, 0, (jlong)eng->frameCache.size(), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -999, -999, 0, 0, -1, -1};
     eng->diagInputWaitUs = 0;
