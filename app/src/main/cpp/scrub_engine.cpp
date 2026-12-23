@@ -223,6 +223,10 @@ public:
     int64_t diagCacheCopyUs = 0;
     bool outputEos = false;
     bool needsResync = false;
+    // Cache presentation moves the visible playhead but not the decoder cursor.
+    // Keep this separate from scrub-decoder resync so repeated cache hits do not
+    // force a GOP flush on every subsequent forward scrub request.
+    bool resumeNeedsResync = false;
     int64_t resyncTargetUs = 0;
 
     void verifyGlOwner(const char* operation) {
@@ -463,6 +467,7 @@ public:
         inputEos = false;
         outputEos = false;
         needsResync = false;
+        resumeNeedsResync = false;
         framesAvailable.store(0);
     }
 
@@ -1004,7 +1009,7 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
         // cursor may still point at an older playback/GOP position, so record
         // the displayed PTS and defer one decoder resync until PLAY_FRAME.
         eng->lastPtsUs = cachedPts;
-        eng->needsResync = true;
+        eng->resumeNeedsResync = true;
         eng->resyncTargetUs = cachedPts + std::max<int64_t>(33333, eng->frameDeltaUs);
         LOGI("SCRUB_CACHE_HIT_SYNC visiblePtsUs=%lld resumeTargetUs=%lld",
              (long long)cachedPts, (long long)eng->resyncTargetUs);
@@ -1028,6 +1033,7 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
         eng->inputEos = false;
         eng->outputEos = false;
         eng->needsResync = false;
+        eng->resumeNeedsResync = false;
         stats[2] = 1;
 
         const int64_t cacheFromUs = std::max<int64_t>(
@@ -1060,6 +1066,7 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
             eng->renderCachedFrame(targetUs, true, &renderedPts);
         if (presented) {
             eng->lastPtsUs = renderedPts;
+            eng->resumeNeedsResync = false;
             stats[0] = renderedPts;
         }
         stats[1] = nowUs() - t0;
@@ -1077,6 +1084,7 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
         eng->inputEos = false;
         eng->outputEos = false;
         eng->needsResync = false;
+        eng->resumeNeedsResync = false;
         stats[2] = 1; // usedFlush
     }
 
@@ -1086,6 +1094,7 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
         env, mode == MODE_FAST_SWIPE, &pts, &eos,
         true, -1, targetUs, 250, 2000, 0
     ); // Discard pre-target GOP frames; present only the frame nearest at/after the request.
+    if (ok) eng->resumeNeedsResync = false;
     stats[0] = pts;
     stats[1] = nowUs() - t0;
     stats[3] = eos ? 1 : 0;
@@ -1137,20 +1146,23 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeStepFrame(
         const int64_t fallbackResumeTargetUs = eng->lastPtsUs +
             std::max<int64_t>(33333, eng->frameDeltaUs);
         eng->resumeCatchupTargetUs = std::max<int64_t>(
-            0, eng->needsResync ? eng->resyncTargetUs : fallbackResumeTargetUs);
+            0, (eng->needsResync || eng->resumeNeedsResync)
+                ? eng->resyncTargetUs : fallbackResumeTargetUs);
         ++eng->diagResumeAttempts;
         eng->diagResumeTargetUs = eng->resumeCatchupTargetUs;
         eng->diagResumeFirstOutputPtsUs = -1;
     }
     // A cache hit changes the displayed frame without moving MediaCodec.
     // Flush/seek exactly once, immediately before playback queue priming.
-    if (fastPlay && eng->resumeCatchupPending && eng->needsResync) {
+    if (fastPlay && eng->resumeCatchupPending &&
+        (eng->needsResync || eng->resumeNeedsResync)) {
         const int64_t resumeTargetUs = std::max<int64_t>(0, eng->resumeCatchupTargetUs);
         AMediaExtractor_seekTo(eng->extractor, resumeTargetUs, AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC);
         AMediaCodec_flush(eng->codec);
         eng->inputEos = false;
         eng->outputEos = false;
         eng->needsResync = false;
+        eng->resumeNeedsResync = false;
         LOGI("SCRUB_TO_PLAY_RESYNC targetUs=%lld visiblePtsUs=%lld",
              (long long)resumeTargetUs, (long long)eng->lastPtsUs);
     }
