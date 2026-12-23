@@ -976,6 +976,23 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
     int64_t t0 = nowUs();
     jlong stats[9] = {-1, 0, 0, 0, 0, 0, 0, 0, (jlong)eng->frameCache.size()};
 
+    // A playback tick may leave prefetched frames and a decoder cursor ahead
+    // of the last presented PTS. On the first scrub after playback, retire that
+    // queue and force the next cache miss to resync from the requested target.
+    // Keep the scrub texture cache intact so an immediate cache hit stays fast.
+    if (eng->playbackQueueSerial != -1) {
+        const int64_t previousPlaybackSerial = eng->playbackQueueSerial;
+        eng->clearPlaybackReadyQueue();
+        eng->playbackQueueSerial = -1;
+        eng->lastPlayWallUs = 0;
+        eng->resumeCatchupPending = false;
+        eng->needsResync = true;
+        eng->resyncTargetUs = targetUs;
+        LOGI("PLAYBACK_TO_SCRUB_RESYNC targetUs=%lld lastPtsUs=%lld previousSerial=%lld",
+             (long long)targetUs, (long long)eng->lastPtsUs,
+             (long long)previousPlaybackSerial);
+    }
+
     const bool reverseTarget =
         eng->lastPtsUs >= 0 && targetUs < eng->lastPtsUs - eng->frameDeltaUs;
     int64_t cachedPts = -1;
