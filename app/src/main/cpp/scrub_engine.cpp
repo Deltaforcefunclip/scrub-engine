@@ -982,7 +982,10 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
 
     int64_t pts = -1;
     bool eos = false;
-    bool ok = eng->decodeNextFrame(env, mode == MODE_FAST_SWIPE, &pts, &eos);
+    bool ok = eng->decodeNextFrame(
+        env, mode == MODE_FAST_SWIPE, &pts, &eos,
+        true, -1, targetUs, 250, 2000, 0
+    ); // Discard pre-target GOP frames; present only the frame nearest at/after the request.
     stats[0] = pts;
     stats[1] = nowUs() - t0;
     stats[3] = eos ? 1 : 0;
