@@ -55,6 +55,16 @@ Commit `38b0214e4bde7fd9940a23af92fc07070aaf9d0e` menambahkan instrumentasi obse
 
 Tahap A baru dianggap lolos setelah GitHub Actions berhasil dan pengujian perangkat menunjukkan tidak ada pelanggaran owner-thread atau regresi. Instrumentasi ini belum memisahkan thread presentasi.
 
-## Keputusan untuk commit ini
+## Tahap A — snapshot diagnostik ke laporan aplikasi
 
-Commit ini hanya mencatat hasil audit dan batas keselamatan. Tidak ada perubahan runtime, sehingga belum ada klaim bahwa thread presentasi sudah dipisahkan atau performa meningkat.
+Snapshot native kini diambil melalui `CupcakeNativeScrubWorker`, bukan dengan membaca field native langsung dari UI thread. Laporan diagnostik menampilkan:
+
+- Status owner EGL/GL sudah terinisialisasi dan hash thread pemilik.
+- `GL_THREAD_VIOLATION`.
+- Umur frame sejak masuk ready queue (terakhir dan maksimum).
+- Durasi render + swap (terakhir dan maksimum).
+- Jumlah frame yang dipresentasikan native.
+
+Pengambilan snapshot bersifat asynchronous agar UI tidak menunggu worker. Laporan awal akan diperbarui otomatis setelah snapshot tersedia. Array statistik PLAY_FRAME yang sudah ada tidak diubah.
+
+Instrumentasi ini tetap observasional: tidak memindahkan EGL context, SurfaceTexture, decoder, atau scheduler ke thread lain. Tahap B belum dimulai.
