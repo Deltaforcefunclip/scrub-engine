@@ -43,6 +43,18 @@ Pertahankan eksperimen hanya jika:
 
 Jika syarat gagal, kembalikan branch eksperimen ke baseline #313. Branch baseline tidak boleh diubah.
 
+## Tahap A — instrumentasi kepemilikan EGL/GL
+
+Commit `38b0214e4bde7fd9940a23af92fc07070aaf9d0e` menambahkan instrumentasi observasional tanpa memindahkan thread atau mengubah scheduler:
+
+- Thread yang pertama kali berhasil membuat EGL context current dicatat sebagai pemilik GL.
+- Titik-titik utama pengelolaan cache, antrean playback, render, presentasi, dan destroy memeriksa apakah dipanggil dari thread pemilik.
+- Pelanggaran dicatat sebagai `GL_THREAD_VIOLATION`; pemeriksaan ini tidak mengubah alur atau menghentikan playback.
+- Setiap 30 frame yang dipresentasikan, log `PRESENT_THREAD_DIAG` mencatat kedalaman antrean, umur frame sejak siap hingga mulai dipresentasikan, durasi render/swap, serta jumlah pelanggaran thread.
+- Decoder, extractor, SurfaceTexture, EGL context, dan ready queue tetap memakai arsitektur baseline yang sama.
+
+Tahap A baru dianggap lolos setelah GitHub Actions berhasil dan pengujian perangkat menunjukkan tidak ada pelanggaran owner-thread atau regresi. Instrumentasi ini belum memisahkan thread presentasi.
+
 ## Keputusan untuk commit ini
 
 Commit ini hanya mencatat hasil audit dan batas keselamatan. Tidak ada perubahan runtime, sehingga belum ada klaim bahwa thread presentasi sudah dipisahkan atau performa meningkat.
