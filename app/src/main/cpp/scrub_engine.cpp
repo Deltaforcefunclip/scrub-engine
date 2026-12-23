@@ -18,6 +18,7 @@
 #include <deque>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -528,6 +529,7 @@ public:
     AMediaCodecBufferInfo info;
     int loops = 0;
     while (loops++ < maxPolls && (budgetUs <= 0 || nowUs() < deadlineUs)) {
+        bool queuedInput = false;
         const int64_t activeSerial = activeStepSerial.load(std::memory_order_relaxed);
         if (activeSerial >= 0 && latestSerial.load(std::memory_order_relaxed) != activeSerial) return false;
         if (!inputEos) {
@@ -548,11 +550,13 @@ public:
                     AMediaCodec_queueInputBuffer(codec, inIdx, 0, 0, 0, AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM);
                     diagQueueInputUs += nowUs() - queueStartUs;
                     inputEos = true;
+                    queuedInput = true;
                 } else {
                     int64_t pts = AMediaExtractor_getSampleTime(extractor);
                     diagExtractorSamplePtsUs = pts;
                     const int64_t queueStartUs = nowUs();
                     AMediaCodec_queueInputBuffer(codec, inIdx, 0, sampleSize, pts, 0);
+                    queuedInput = true;
                     ++diagQueuedBuffers;
                     diagLastQueuedPtsUs = pts;
                     diagQueueInputUs += nowUs() - queueStartUs;
@@ -608,6 +612,9 @@ public:
                 return true;
             }
             if (outputEos) return false;
+        }
+        if (outIdx == AMEDIACODEC_INFO_TRY_AGAIN_LATER && !queuedInput) {
+            std::this_thread::sleep_for(std::chrono::microseconds(100));
         }
     }
     return false;
@@ -965,7 +972,7 @@ stats[19] = eng->diagInputStatus;
         // One native call may consume several stale decoder outputs, but it
         // stops at the first frame aligned with the playback clock or after 12ms.
         ok = eng->decodeNextFrame(
-            env, true, &candidatePts, &frameEos, true, -1, playTargetUs, 64, 0, 12000);
+            env, true, &candidatePts, &frameEos, true, -1, playTargetUs, 128, 0, 12000);
         eos = frameEos;
         if (ok) {
             pts = candidatePts;
