@@ -494,15 +494,15 @@ public:
         }
         AMediaExtractor_selectTrack(extractor, videoTrackIndex);
         AMediaFormat_getInt64(fmt, AMEDIAFORMAT_KEY_DURATION, &durationUs);
+        AMediaFormat_getInt32(fmt, AMEDIAFORMAT_KEY_WIDTH, &width);
+        AMediaFormat_getInt32(fmt, AMEDIAFORMAT_KEY_HEIGHT, &height);
+        AMediaFormat_getInt32(fmt, "rotation-degrees", &rotationDeg);
         const float cacheScale = std::min(1.0f, 540.0f / (float)std::max(1, std::max(width, height)));
         cacheWidth = std::max(1, (int)std::lround(width * cacheScale));
         cacheHeight = std::max(1, (int)std::lround(height * cacheScale));
         LOGI("SCRUB_CACHE_CONFIG frames=%zu size=%dx%d budgetMB=%.1f",
              maxCacheFrames, cacheWidth, cacheHeight,
              (double)maxCacheFrames * cacheWidth * cacheHeight * 4.0 / (1024.0 * 1024.0));
-        AMediaFormat_getInt32(fmt, AMEDIAFORMAT_KEY_WIDTH, &width);
-        AMediaFormat_getInt32(fmt, AMEDIAFORMAT_KEY_HEIGHT, &height);
-        AMediaFormat_getInt32(fmt, "rotation-degrees", &rotationDeg);
         // Container frame-rate metadata can be rounded or stale.
         // Estimate cadence from the selected video track's presentation timestamps.
         float declaredFps = 0.0f;
