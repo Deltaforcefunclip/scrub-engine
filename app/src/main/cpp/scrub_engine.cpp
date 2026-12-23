@@ -975,7 +975,62 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
         return JNI_TRUE;
     }
 
-    bool doFlush = forceFlush || eng->needsResync || targetUs < eng->lastPtsUs - eng->frameDeltaUs || (targetUs - eng->lastPtsUs > 1500000);
+    // Reverse drag needs a GOP refill path, not a one-frame seek on every
+    // pointer update. Decode forward from the preceding sync frame into the
+    // texture cache, then present only the newest requested target. The refill
+    // may finish after a newer drag serial arrives; its cached frames remain
+    // useful, but a superseded request must never present.
+    const bool reverseCacheMiss =
+        !forceFlush && !eng->needsResync && eng->lastPtsUs >= 0 &&
+        targetUs < eng->lastPtsUs - eng->frameDeltaUs;
+    if (reverseCacheMiss) {
+        AMediaExtractor_seekTo(eng->extractor, targetUs, AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC);
+        AMediaCodec_flush(eng->codec);
+        eng->inputEos = false;
+        eng->outputEos = false;
+        stats[2] = 1;
+
+        const int64_t cacheFromUs = std::max<int64_t>(
+            0, targetUs - (int64_t)(eng->maxCacheFrames - 1) * eng->frameDeltaUs);
+        int64_t decodedPts = -1;
+        bool eos = false;
+        bool reachedTarget = false;
+        int decodedFrames = 0;
+        while (decodedFrames < 180) {
+            int64_t framePts = -1;
+            bool frameEos = false;
+            const bool gotFrame = eng->decodeNextFrame(
+                env, false, &framePts, &frameEos, false, cacheFromUs,
+                -1, 250, 2000, 0, true);
+            eos = eos || frameEos;
+            if (!gotFrame) break;
+            ++decodedFrames;
+            decodedPts = framePts;
+            if (framePts + eng->frameDeltaUs / 2 >= targetUs) {
+                reachedTarget = true;
+                break;
+            }
+            if (frameEos) break;
+        }
+
+        const bool requestStillCurrent =
+            eng->latestSerial.load(std::memory_order_acquire) == serial;
+        int64_t renderedPts = -1;
+        const bool presented = reachedTarget && requestStillCurrent &&
+            eng->renderCachedFrame(targetUs, true, &renderedPts);
+        if (presented) {
+            eng->lastPtsUs = renderedPts;
+            stats[0] = renderedPts;
+        }
+        stats[1] = nowUs() - t0;
+        stats[3] = eos ? 1 : 0;
+        stats[4] = decodedFrames > 0 ? decodedFrames - 1 : 0;
+        stats[8] = (jlong)eng->frameCache.size();
+        env->SetLongArrayRegion(outStats, 0, 9, stats);
+        return presented ? JNI_TRUE : JNI_FALSE;
+    }
+
+    bool doFlush = forceFlush || eng->needsResync || (targetUs - eng->lastPtsUs > 1500000);
     if (doFlush) {
         AMediaExtractor_seekTo(eng->extractor, targetUs, AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC);
         AMediaCodec_flush(eng->codec);
