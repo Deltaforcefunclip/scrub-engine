@@ -1211,6 +1211,7 @@ class MainActivity : AppCompatActivity() {
             onResult = { res ->
                 diagnostics.tracePlayStepCallback(!isPlaying)
                 if (!isPlaying) return@stepFrameInClip
+                diagnostics.recordPlaybackQueue(res.playbackReadyDepth, res.playbackQueueUnderflows, res.playbackPreparedFrames, res.playbackPresentedFrames)
                 // A single non-blocking decoder poll may only feed input and have
                 // no output ready yet. Retry asynchronously instead of stopping.
                 if (!res.success && !res.isEos && res.renderedPtsMs < 0L) {
@@ -1959,6 +1960,29 @@ class MainActivity : AppCompatActivity() {
         )
 
         private val lock = Any()
+        private data class PlaybackQueueSnapshot(
+            val depth: Int,
+            val maxDepth: Int,
+            val underflows: Long,
+            val prepared: Long,
+            val presented: Long
+        )
+        private var playbackQueueDepth = 0
+        private var playbackQueueMaxDepth = 0
+        private var playbackQueueUnderflows = 0L
+        private var playbackQueuePrepared = 0L
+        private var playbackQueuePresented = 0L
+
+        fun recordPlaybackQueue(depth: Int, underflows: Long, prepared: Long, presented: Long) {
+            synchronized(lock) {
+                playbackQueueDepth = depth
+                playbackQueueMaxDepth = maxOf(playbackQueueMaxDepth, depth)
+                playbackQueueUnderflows = maxOf(playbackQueueUnderflows, underflows)
+                playbackQueuePrepared = maxOf(playbackQueuePrepared, prepared)
+                playbackQueuePresented = maxOf(playbackQueuePresented, presented)
+            }
+        }
+
         private data class PlaybackTimingSnapshot(
             val control: String,
             val requestIntervalsMs: List<Float>,
@@ -2357,6 +2381,16 @@ stage("Main callback wait", pipelineSnap.map { it.callbackWaitMs })
                 sb.appendLine("  Decoder state saat pause: tidak diekspos oleh native engine.")
                 sb.appendLine("  Cache snapshot pause/resume: tidak diekspos; tidak dilakukan polling decoder/cache.")
             }
+            sb.appendLine()
+
+            val queueSnapshot = synchronized(lock) {
+                PlaybackQueueSnapshot(
+                    playbackQueueDepth, playbackQueueMaxDepth, playbackQueueUnderflows,
+                    playbackQueuePrepared, playbackQueuePresented
+                )
+            }
+            sb.appendLine("[PLAYBACK READY QUEUE]")
+            sb.appendLine("  depth=${queueSnapshot.depth} max=${queueSnapshot.maxDepth}/2 | underflow=${queueSnapshot.underflows} | prepared=${queueSnapshot.prepared} | presented=${queueSnapshot.presented}")
             sb.appendLine()
 
             val traceSnapshot = synchronized(lock) {
