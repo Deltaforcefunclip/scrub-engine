@@ -2870,6 +2870,8 @@ jobs:
             echo "No generated source changes to commit."
           else
             git commit -m "Consolidate generated Android sources [skip ci]"
+            git fetch origin refactor/native-source-and-playback
+            git rebase origin/refactor/native-source-and-playback
             git push origin HEAD:refactor/native-source-and-playback
           fi
 
