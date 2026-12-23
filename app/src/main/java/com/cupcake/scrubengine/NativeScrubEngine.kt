@@ -221,9 +221,9 @@ class NativeScrubEngine : CupcakeScrubEngine {
                 onClipInfo = onClipInfo
             )
         )
-        // Do not cancel an in-flight native decode for every finger-move.
-        // The worker publishes the serial only when it starts the newest
-        // coalesced request, allowing the current GOP search to finish.
+        // Supersede stale decode immediately so the newest drag target
+        // can be serviced without waiting for an obsolete GOP traversal.
+        notifyLatestSerial(serial)
         drainScrubQueue()
     }
 
@@ -251,7 +251,6 @@ class NativeScrubEngine : CupcakeScrubEngine {
                         var frameCacheHit = false
                         var frameCachedCount = 0
                         if (ok && workerSurface?.isValid == true) {
-                            notifyLatestSerial(req.serial)
                             scrubStatsBuffer.fill(0L)
                             scrubStatsBuffer[0] = -1L
                             rendered = nativeScrubTo(
@@ -294,10 +293,6 @@ class NativeScrubEngine : CupcakeScrubEngine {
 
                     if (activeClipId.isEmpty() || workerSurface == null) continue
 
-                    // Publish only when this coalesced request reaches the
-                    // decoder worker. A newer drag target remains pending
-                    // without repeatedly aborting the current GOP traversal.
-                    notifyLatestSerial(req.serial)
                     scrubStatsBuffer.fill(0L)
                     scrubStatsBuffer[0] = -1L
                     val ok = nativeScrubTo(
