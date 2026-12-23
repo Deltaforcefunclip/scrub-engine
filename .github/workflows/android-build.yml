@@ -3381,6 +3381,37 @@ jobs:
           grep -q 'eng->outputEos = false;' app/src/main/cpp/scrub_engine.cpp
           echo "Resume decoder state reset validated."
 
+      - name: Avoid flushing an idle decoder on every playback pause
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("app/src/main/cpp/scrub_engine.cpp")
+          s = p.read_text()
+          old = """Java_com_cupcake_scrubengine_NativeScrubEngine_nativeRequestDecoderFlush(JNIEnv*, jobject, jlong handle) {
+              auto* eng = reinterpret_cast<NativeScrubEngine*>(handle);
+              if (eng) eng->decoderFlushPending.store(true, std::memory_order_release);
+          }"""
+          new = """Java_com_cupcake_scrubengine_NativeScrubEngine_nativeRequestDecoderFlush(JNIEnv*, jobject, jlong handle) {
+              auto* eng = reinterpret_cast<NativeScrubEngine*>(handle);
+              if (eng) {
+                  // Pause always resets the playback wall clock, but does not
+                  // flush a decoder that was already idle between frame calls.
+                  // nativeUpdateLatestSerial arms decoderFlushPending only when
+                  // an in-flight native frame was actually cancelled.
+                  eng->lastPlayWallUs = 0;
+              }
+          }"""
+          if s.count(old) == 1:
+              s = s.replace(old, new, 1)
+          elif s.count(new) != 1:
+              raise SystemExit("Pause notification JNI implementation mismatch")
+          p.write_text(s)
+          print("Idle pause now preserves the decoder queue; only cancellation of an in-flight native frame can request a flush.")
+          PY
+          grep -q 'Pause always resets the playback wall clock' app/src/main/cpp/scrub_engine.cpp
+          grep -q 'eng->lastPlayWallUs = 0;' app/src/main/cpp/scrub_engine.cpp
+          echo "Conditional decoder flush behavior validated."
+
       - name: Validate resume diagnostic timer before decoder output
         run: |
           python3 - <<'PY'
