@@ -2025,7 +2025,7 @@ class MainActivity : AppCompatActivity() {
                 if (activePause != null) return
                 val event = PauseEvent(nowNs)
                 activePause = event
-                synchronized(lock) { lastPresentedNs = 0L; lastPresentedPtsMs = -1L }
+                synchronized(lock) { lastPlayRequestNs = 0L; lastPresentedNs = 0L; lastPresentedPtsMs = -1L }
                 if (pauseEvents.size >= 100) pauseEvents.removeAt(0)
                 pauseEvents.add(event)
             }
@@ -2036,7 +2036,7 @@ class MainActivity : AppCompatActivity() {
                 val event = activePause ?: return
                 if (event.resumeNs == 0L) {
                     event.resumeNs = nowNs
-                    synchronized(lock) { lastPresentedNs = 0L; lastPresentedPtsMs = -1L }
+                    synchronized(lock) { lastPlayRequestNs = 0L; lastPresentedNs = 0L; lastPresentedPtsMs = -1L }
                 }
             }
         }
