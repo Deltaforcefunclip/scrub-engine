@@ -2055,13 +2055,9 @@ jobs:
           )
           s = s.replace(field, field + extra, 1)
 
-          req = """    if (eng) eng->decoderFlushPending.store(true, std::memory_order_release);"""
-          if s.count(req) != 1:
-              raise SystemExit("Pause recovery request counter anchor mismatch")
-          s = s.replace(req, """    if (eng) {
-                  eng->diagResumeRequests++;
-                  eng->decoderFlushPending.store(true, std::memory_order_release);
-              }""", 1)
+          # Pause no longer schedules a decoder flush merely because playback resumes.
+          # Keep the request counter at zero; only explicit position changes/cancelled
+          # in-flight frames may arm decoderFlushPending.
 
           target = "        const int64_t resumeTarget = std::max<int64_t>(0, eng->lastPtsUs + eng->frameDeltaUs);"
           if s.count(target) != 1:
