@@ -176,7 +176,12 @@ public:
     std::atomic<int> framesAvailable{0};
 
     std::vector<CachedFrame> frameCache;
-    size_t maxCacheFrames = 42; // ~190MB untuk 1080x1080 RGBA
+    // Keep roughly two seconds of 60fps reverse history in a bounded texture
+    // budget. Cache textures are downscaled independently of the decoder and
+    // preview surface, so full-resolution playback/presentation is unchanged.
+    size_t maxCacheFrames = 120;
+    int cacheWidth = 0;
+    int cacheHeight = 0;
     // Playback-ready frames are isolated from the long-lived scrub cache.
     std::deque<PlaybackTextureSlot> playbackReadyFrames;
     size_t maxPlaybackReadyFrames = 3;
@@ -489,6 +494,12 @@ public:
         }
         AMediaExtractor_selectTrack(extractor, videoTrackIndex);
         AMediaFormat_getInt64(fmt, AMEDIAFORMAT_KEY_DURATION, &durationUs);
+        const float cacheScale = std::min(1.0f, 540.0f / (float)std::max(1, std::max(width, height)));
+        cacheWidth = std::max(1, (int)std::lround(width * cacheScale));
+        cacheHeight = std::max(1, (int)std::lround(height * cacheScale));
+        LOGI("SCRUB_CACHE_CONFIG frames=%zu size=%dx%d budgetMB=%.1f",
+             maxCacheFrames, cacheWidth, cacheHeight,
+             (double)maxCacheFrames * cacheWidth * cacheHeight * 4.0 / (1024.0 * 1024.0));
         AMediaFormat_getInt32(fmt, AMEDIAFORMAT_KEY_WIDTH, &width);
         AMediaFormat_getInt32(fmt, AMEDIAFORMAT_KEY_HEIGHT, &height);
         AMediaFormat_getInt32(fmt, "rotation-degrees", &rotationDeg);
@@ -630,14 +641,14 @@ public:
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, cacheWidth, cacheHeight, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
         }
         glBindFramebuffer(GL_FRAMEBUFFER, copyFbo);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
-        glViewport(0, 0, width, height);
+        glViewport(0, 0, cacheWidth, cacheHeight);
         drawQuad(progOes, GL_TEXTURE_EXTERNAL_OES, oesTexId, false);
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        frameCache.push_back({ptsUs, tex, width, height});
+        frameCache.push_back({ptsUs, tex, cacheWidth, cacheHeight});
     }
 
     bool renderCachedFrame(int64_t targetUs, bool exact, int64_t* outPtsUs) {
