@@ -1090,14 +1090,49 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
 
     int64_t pts = -1;
     bool eos = false;
-    bool ok = eng->decodeNextFrame(
-        env, mode == MODE_FAST_SWIPE, &pts, &eos,
-        true, -1, targetUs, 250, 2000, 0
-    ); // Discard pre-target GOP frames; present only the frame nearest at/after the request.
-    if (ok) eng->resumeNeedsResync = false;
-    stats[0] = pts;
+    bool ok = false;
+    if (mode == MODE_FAST_SWIPE) {
+        // Fast dragging is latest-frame-wins, not frame-by-frame playback.
+        // Finish the current bounded GOP walk even if a newer pointer serial
+        // arrives, but decode into the texture cache only. A superseded request
+        // never presents; the next request can reuse the frames just decoded.
+        const int64_t cacheFromUs = std::max<int64_t>(
+            0, targetUs - (int64_t)(eng->maxCacheFrames - 1) * eng->frameDeltaUs);
+        bool decodeEos = false;
+        int decodedFrames = 0;
+        while (decodedFrames < 180) {
+            int64_t decodedPts = -1;
+            bool frameEos = false;
+            const bool gotFrame = eng->decodeNextFrame(
+                env, false, &decodedPts, &frameEos, false, cacheFromUs,
+                targetUs, 250, 2000, 0, true);
+            eos = eos || frameEos;
+            if (!gotFrame) break;
+            ++decodedFrames;
+            pts = decodedPts;
+            if (decodedPts + eng->frameDeltaUs / 2 >= targetUs || frameEos) break;
+        }
+        const bool requestStillCurrent =
+            eng->latestSerial.load(std::memory_order_acquire) == serial;
+        int64_t cachedRenderPts = -1;
+        ok = decodedFrames > 0 && requestStillCurrent &&
+            eng->renderCachedFrame(targetUs, false, &cachedRenderPts);
+        if (ok) {
+            pts = cachedRenderPts;
+            eng->lastPtsUs = cachedRenderPts;
+            eng->resumeNeedsResync = false;
+        }
+    } else {
+        ok = eng->decodeNextFrame(
+            env, false, &pts, &eos,
+            true, -1, targetUs, 250, 2000, 0
+        ); // Discard pre-target GOP frames; present only the frame nearest at/after the request.
+        if (ok) eng->resumeNeedsResync = false;
+    }
+    stats[0] = ok ? pts : -1;
     stats[1] = nowUs() - t0;
     stats[3] = eos ? 1 : 0;
+    stats[4] = 0;
     stats[8] = (jlong)eng->frameCache.size();
     env->SetLongArrayRegion(outStats, 0, 9, stats);
     return ok ? JNI_TRUE : JNI_FALSE;
