@@ -76,7 +76,7 @@ class NativeScrubEngine : CupcakeScrubEngine {
     private external fun nativeUpdateLatestSerial(handle: Long, serial: Long)
     private external fun nativeOnFrameAvailable(handle: Long)
     private external fun nativeStepFrame(
-        handle: Long, direction: Int, outStats: LongArray
+        handle: Long, direction: Int, requestSerial: Long, outStats: LongArray
     ): Boolean
     private external fun nativeMarkNeedsResync(handle: Long, sourceUs: Long)
     private external fun nativeCloseClip(handle: Long)
@@ -337,6 +337,7 @@ class NativeScrubEngine : CupcakeScrubEngine {
         // PLAY_FRAME requests are serialized by the worker. Do not bump the
         // cancellation serial on every frame or the native playback clock resets.
         if (direction != 3) cancelPendingScrub()
+        val requestSerial = scrubSerial.get()
         val appContext = context.applicationContext
         val requestNs = System.nanoTime()
         worker.execute {
@@ -357,7 +358,7 @@ class NativeScrubEngine : CupcakeScrubEngine {
                 if (ok && workerSurface?.isValid == true) {
                     stepStatsBuffer.fill(0L)
                     stepStatsBuffer[0] = -1L
-                    rendered = nativeStepFrame(h, direction, stepStatsBuffer)
+                    rendered = nativeStepFrame(h, direction, requestSerial, stepStatsBuffer)
                     if (stepStatsBuffer[0] >= 0L) framePtsMs = stepStatsBuffer[0] / 1000L
                     frameDecodeMs = stepStatsBuffer[1] / 1000f
                     frameEos = stepStatsBuffer[3] == 1L
@@ -382,7 +383,7 @@ class NativeScrubEngine : CupcakeScrubEngine {
                     decodedFrames = stepStatsBuffer[32].toInt()
                 )
                 onWorkerComplete?.invoke(res)
-                mainHandler.post { onResult(res) }
+                mainHandler.post { if (requestSerial == scrubSerial.get()) onResult(res) }
                 return@execute
             }
 
@@ -396,7 +397,7 @@ class NativeScrubEngine : CupcakeScrubEngine {
             stepStatsBuffer.fill(0L)
             stepStatsBuffer[0] = -1L
             val nativeStartNs = System.nanoTime()
-            val ok = nativeStepFrame(h, direction, stepStatsBuffer)
+            val ok = nativeStepFrame(h, direction, requestSerial, stepStatsBuffer)
             val nativeWallMs = (System.nanoTime() - nativeStartNs) / 1_000_000f
             val workerQueueMs = (workerStartNs - requestNs) / 1_000_000f
             val postNs = System.nanoTime()
@@ -444,8 +445,10 @@ class NativeScrubEngine : CupcakeScrubEngine {
             // the main-thread UI callback. UI work can now lag without stalling decode.
             onWorkerComplete?.invoke(workerResult)
             mainHandler.post {
-                val callbackWaitMs = (System.nanoTime() - postNs) / 1_000_000f
-                onResult(workerResult.copy(mainCallbackWaitMs = callbackWaitMs))
+                if (requestSerial == scrubSerial.get()) {
+                    val callbackWaitMs = (System.nanoTime() - postNs) / 1_000_000f
+                    onResult(workerResult.copy(mainCallbackWaitMs = callbackWaitMs))
+                }
             }
         }
     }
