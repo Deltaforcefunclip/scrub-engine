@@ -333,7 +333,9 @@ class NativeScrubEngine : CupcakeScrubEngine {
         onClipInfo: ((VideoClipInfo) -> Unit)?,
         onResult: (FrameStepResult) -> Unit
     ) {
-        cancelPendingScrub()
+        // PLAY_FRAME requests are serialized by the worker. Do not bump the
+        // cancellation serial on every frame or the native playback clock resets.
+        if (direction != 3) cancelPendingScrub()
         val appContext = context.applicationContext
         val requestNs = System.nanoTime()
         worker.execute {
