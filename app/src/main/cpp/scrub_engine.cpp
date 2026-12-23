@@ -1220,6 +1220,26 @@ stats[19] = eng->diagInputStatus;
 }
 
 JNIEXPORT void JNICALL
+Java_com_cupcake_scrubengine_NativeScrubEngine_nativeGetPresentationDiagnostics(
+    JNIEnv* env, jobject, jlong handle, jlongArray outStats) {
+    auto* eng = reinterpret_cast<NativeScrubEngine*>(handle);
+    if (!eng || !outStats || env->GetArrayLength(outStats) < 8) return;
+    const uint64_t ownerId = eng->glOwnerThreadSet
+        ? static_cast<uint64_t>(std::hash<std::thread::id>{}(eng->glOwnerThread)) : 0;
+    jlong stats[8] = {
+        eng->glOwnerThreadSet ? 1 : 0,
+        static_cast<jlong>(ownerId),
+        static_cast<jlong>(eng->diagGlOwnerViolations.load(std::memory_order_relaxed)),
+        static_cast<jlong>(eng->diagLastReadyAgeUs),
+        static_cast<jlong>(eng->diagMaxReadyAgeUs),
+        static_cast<jlong>(eng->diagLastPresentDurationUs),
+        static_cast<jlong>(eng->diagMaxPresentDurationUs),
+        static_cast<jlong>(eng->playbackPresentedFrames)
+    };
+    env->SetLongArrayRegion(outStats, 0, 8, stats);
+}
+
+JNIEXPORT void JNICALL
 Java_com_cupcake_scrubengine_NativeScrubEngine_nativeCloseClip(JNIEnv*, jobject, jlong handle) {
     auto* eng = reinterpret_cast<NativeScrubEngine*>(handle);
     if (eng) eng->closeClipOnly();
