@@ -2,9 +2,9 @@ name: Android Build
 
 on:
   push:
-    branches: [main, refactor/native-source-and-playback]
+    branches: [main, refactor/native-source-and-playback, experiment/presentation-thread]
   pull_request:
-    branches: [main, refactor/native-source-and-playback]
+    branches: [main, refactor/native-source-and-playback, experiment/presentation-thread]
   workflow_dispatch:
 
 permissions:
