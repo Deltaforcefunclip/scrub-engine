@@ -982,7 +982,7 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
     // A cached source-PTS frame remains valid even when the caller requests a
     // decoder flush; reverse drag should not throw away a usable texture.
     if ((!forceFlush || reverseTarget) &&
-        eng->renderCachedFrame(targetUs, mode != MODE_FAST_SWIPE, &cachedPts)) {
+        eng->renderCachedFrame(targetUs, mode == MODE_SETTLE_EXACT, &cachedPts)) {
         stats[0] = cachedPts;
         stats[1] = nowUs() - t0;
         stats[7] = 1; // cacheHit
