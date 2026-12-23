@@ -1000,6 +1000,14 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
     // decoder flush; reverse drag should not throw away a usable texture.
     if ((!forceFlush || reverseTarget) &&
         eng->renderCachedFrame(targetUs, mode == MODE_SETTLE_EXACT, &cachedPts)) {
+        // The cache frame is now the visible playhead position. The decoder
+        // cursor may still point at an older playback/GOP position, so record
+        // the displayed PTS and defer one decoder resync until PLAY_FRAME.
+        eng->lastPtsUs = cachedPts;
+        eng->needsResync = true;
+        eng->resyncTargetUs = cachedPts + std::max<int64_t>(33333, eng->frameDeltaUs);
+        LOGI("SCRUB_CACHE_HIT_SYNC visiblePtsUs=%lld resumeTargetUs=%lld",
+             (long long)cachedPts, (long long)eng->resyncTargetUs);
         stats[0] = cachedPts;
         stats[1] = nowUs() - t0;
         stats[7] = 1; // cacheHit
@@ -1126,10 +1134,25 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeStepFrame(
     bool fastPlay = (direction == 3);
     if (fastPlay && eng->lastPlayWallUs <= 0 && !eng->resumeCatchupPending) {
         eng->resumeCatchupPending = true;
-        eng->resumeCatchupTargetUs = std::max<int64_t>(0, eng->lastPtsUs + std::max<int64_t>(33333, eng->frameDeltaUs));
+        const int64_t fallbackResumeTargetUs = eng->lastPtsUs +
+            std::max<int64_t>(33333, eng->frameDeltaUs);
+        eng->resumeCatchupTargetUs = std::max<int64_t>(
+            0, eng->needsResync ? eng->resyncTargetUs : fallbackResumeTargetUs);
         ++eng->diagResumeAttempts;
         eng->diagResumeTargetUs = eng->resumeCatchupTargetUs;
         eng->diagResumeFirstOutputPtsUs = -1;
+    }
+    // A cache hit changes the displayed frame without moving MediaCodec.
+    // Flush/seek exactly once, immediately before playback queue priming.
+    if (fastPlay && eng->resumeCatchupPending && eng->needsResync) {
+        const int64_t resumeTargetUs = std::max<int64_t>(0, eng->resumeCatchupTargetUs);
+        AMediaExtractor_seekTo(eng->extractor, resumeTargetUs, AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC);
+        AMediaCodec_flush(eng->codec);
+        eng->inputEos = false;
+        eng->outputEos = false;
+        eng->needsResync = false;
+        LOGI("SCRUB_TO_PLAY_RESYNC targetUs=%lld visiblePtsUs=%lld",
+             (long long)resumeTargetUs, (long long)eng->lastPtsUs);
     }
     int dir = fastPlay ? 1 : direction;
 
