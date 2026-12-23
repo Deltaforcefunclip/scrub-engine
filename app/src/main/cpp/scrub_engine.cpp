@@ -1121,7 +1121,11 @@ stats[19] = eng->diagInputStatus;
     stats[28] = eng->diagResumeFailures;
     stats[29] = eng->diagResumeTargetUs;
     stats[30] = eng->diagResumeFirstOutputPtsUs;
-    env->SetLongArrayRegion(outStats, 0, 33, stats);
+    stats[33] = (jlong)eng->playbackReadyFrames.size();
+    stats[34] = eng->playbackQueueUnderflows;
+    stats[35] = eng->playbackPreparedFrames;
+    stats[36] = eng->playbackPresentedFrames;
+    env->SetLongArrayRegion(outStats, 0, 37, stats);
     return (ok || eos) ? JNI_TRUE : JNI_FALSE;
 }
 
