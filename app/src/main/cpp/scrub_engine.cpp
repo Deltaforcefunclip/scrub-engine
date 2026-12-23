@@ -124,6 +124,7 @@ public:
     EGLConfig eglConfig = nullptr;
     EGLContext eglContext = EGL_NO_CONTEXT;
     EGLSurface eglSurface = EGL_NO_SURFACE;
+    EGLSurface eglCleanupSurface = EGL_NO_SURFACE;
 
     GLuint oesTexId = 0;
     GLuint progOes = 0;
@@ -210,6 +211,37 @@ public:
         }
     }
 
+    bool ensureCleanupContextCurrent() {
+        if (eglDisplay == EGL_NO_DISPLAY || eglContext == EGL_NO_CONTEXT) return false;
+        if (eglCleanupSurface == EGL_NO_SURFACE) {
+            const EGLint pbufferAttrs[] = { EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE };
+            eglCleanupSurface = eglCreatePbufferSurface(eglDisplay, eglConfig, pbufferAttrs);
+            if (eglCleanupSurface == EGL_NO_SURFACE) {
+                LOGE("EGL cleanup pbuffer creation failed: 0x%x", eglGetError());
+                return false;
+            }
+        }
+        if (eglGetCurrentContext() == eglContext &&
+            eglGetCurrentSurface(EGL_DRAW) == eglCleanupSurface) return true;
+        if (!eglMakeCurrent(eglDisplay, eglCleanupSurface, eglCleanupSurface, eglContext)) {
+            LOGE("EGL cleanup context activation failed: 0x%x", eglGetError());
+            return false;
+        }
+        verifyGlOwner("ensureCleanupContextCurrent");
+        return true;
+    }
+
+    bool destroyWindowSurface() {
+        if (eglSurface == EGL_NO_SURFACE) return true;
+        if (!ensureCleanupContextCurrent()) return false;
+        if (!eglDestroySurface(eglDisplay, eglSurface)) {
+            LOGE("EGL window surface destroy failed: 0x%x", eglGetError());
+            return false;
+        }
+        eglSurface = EGL_NO_SURFACE;
+        return true;
+    }
+
     bool initEglIfNeeded(ANativeWindow* win) {
         verifyGlOwner("initEglIfNeeded");
         if (eglDisplay == EGL_NO_DISPLAY) {
@@ -219,7 +251,7 @@ public:
 
             const EGLint attribs[] = {
                 EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
-                EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
+                EGL_SURFACE_TYPE, EGL_WINDOW_BIT | EGL_PBUFFER_BIT,
                 EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8,
                 EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8,
                 EGL_NONE
@@ -230,11 +262,7 @@ public:
             eglContext = eglCreateContext(eglDisplay, eglConfig, EGL_NO_CONTEXT, ctxAttribs);
         }
 
-        if (eglSurface != EGL_NO_SURFACE) {
-            eglMakeCurrent(eglDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-            eglDestroySurface(eglDisplay, eglSurface);
-            eglSurface = EGL_NO_SURFACE;
-        }
+        if (eglSurface != EGL_NO_SURFACE && !destroyWindowSurface()) return false;
         eglSurface = eglCreateWindowSurface(eglDisplay, eglConfig, win, nullptr);
         if (eglSurface == EGL_NO_SURFACE) return false;
         if (!eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) return false;
@@ -757,8 +785,14 @@ public:
             if (oesTexId) glDeleteTextures(1, &oesTexId);
             if (progOes) glDeleteProgram(progOes);
             if (prog2d) glDeleteProgram(prog2d);
-            eglMakeCurrent(eglDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-            if (eglSurface != EGL_NO_SURFACE) eglDestroySurface(eglDisplay, eglSurface);
+            if (eglSurface != EGL_NO_SURFACE) destroyWindowSurface();
+            if (eglCleanupSurface != EGL_NO_SURFACE) {
+                eglMakeCurrent(eglDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+                eglDestroySurface(eglDisplay, eglCleanupSurface);
+                eglCleanupSurface = EGL_NO_SURFACE;
+            } else {
+                eglMakeCurrent(eglDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+            }
             if (eglContext != EGL_NO_CONTEXT) eglDestroyContext(eglDisplay, eglContext);
             eglTerminate(eglDisplay);
             eglDisplay = EGL_NO_DISPLAY;
@@ -805,6 +839,7 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeAttachSurface(
     JNIEnv* env, jobject, jlong handle, jobject surface) {
     auto* eng = reinterpret_cast<NativeScrubEngine*>(handle);
     if (!eng || !surface) return JNI_FALSE;
+    if (eng->eglSurface != EGL_NO_SURFACE && !eng->destroyWindowSurface()) return JNI_FALSE;
     if (eng->window) ANativeWindow_release(eng->window);
     eng->window = ANativeWindow_fromSurface(env, surface);
     bool ok = eng->window && eng->initEglIfNeeded(eng->window);
@@ -817,12 +852,15 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeDetachSurface(JNIEnv*, jobj
     auto* eng = reinterpret_cast<NativeScrubEngine*>(handle);
     if (!eng) return;
     eng->verifyGlOwner("nativeDetachSurface");
-    // Release queued GL textures while the decoder's EGL context is still current.
+    // Keep the context current on a 1x1 pbuffer so later clip cleanup can safely delete GL textures.
+    if (eng->eglContext != EGL_NO_CONTEXT && !eng->ensureCleanupContextCurrent()) {
+        LOGE("Detach aborted: unable to keep EGL cleanup context current");
+        return;
+    }
     eng->clearPlaybackReadyQueue();
-    if (eng->eglDisplay != EGL_NO_DISPLAY && eng->eglSurface != EGL_NO_SURFACE) {
-        eglMakeCurrent(eng->eglDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-        eglDestroySurface(eng->eglDisplay, eng->eglSurface);
-        eng->eglSurface = EGL_NO_SURFACE;
+    if (eng->eglSurface != EGL_NO_SURFACE && !eng->destroyWindowSurface()) {
+        LOGE("Detach aborted: unable to destroy EGL window surface");
+        return;
     }
     if (eng->window) {
         ANativeWindow_release(eng->window);
@@ -834,8 +872,8 @@ JNIEXPORT void JNICALL
 Java_com_cupcake_scrubengine_NativeScrubEngine_nativeUpdateLatestSerial(JNIEnv*, jobject, jlong handle, jlong serial) {
     auto* eng = reinterpret_cast<NativeScrubEngine*>(handle);
     if (eng) {
-        // Queue textures are cleared by the decoder/EGL owner thread on its next request.
-        eng->lastPlayWallUs = 0;
+        // Cancellation is cross-thread: publish only the atomic token here.
+        // Playback timing state is reset by the worker when it observes the new serial.
         eng->latestSerial.store(serial, std::memory_order_release);
     }
 }
