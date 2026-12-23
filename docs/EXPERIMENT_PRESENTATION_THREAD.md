@@ -152,3 +152,15 @@ Tahap B tidak akan memindahkan seluruh EGL owner sekaligus. Urutan aman yang dip
 ### Keputusan audit
 
 Belum aman memulai pemindahan presentPlaybackReadyFrame() langsung. Dua blocker terpenting adalah cleanup GL setelah detach dan data race pada pembatalan serial. Karena itu langkah berikutnya adalah B0: mengamankan lifecycle satu-thread tanpa mengubah pacing, decoder, queue depth, atau perilaku playback. Stage B tetap feature-gated sampai fallback lama terbukti utuh.
+
+### B1 — model ownership slot (implemented, single-thread only)
+
+Commit `5a95b8b2d93b2943631f6905dd933bc786c171f6` introduces `PlaybackTextureSlot` metadata around the existing playback-ready texture. Each slot now carries a stable slot ID, playback serial, frame metadata, and an explicit state:
+
+- `ProducerOwned` while being assembled.
+- `ReadyForConsumer` after the OES-to-2D copy completes.
+- `ConsumerInFlight` while the current synchronous presenter draws/swaps it.
+- `Released` after swap returns and the texture is deleted.
+- `Retired` when a stale/queued slot is discarded.
+
+The queue remains single-threaded, bounded at three, and uses the same decode/present order. The current synchronous release point is intentionally not a substitute for a GPU fence; B3 must add a real fence/retirement protocol before a second context can consume slots. No presentation thread, EGL sharing, decoder, scheduler, or pacing behavior was changed in B1.
