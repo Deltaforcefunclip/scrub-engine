@@ -3442,15 +3442,15 @@ jobs:
         run: |
           python3 - <<'PY'
           from pathlib import Path
-          import re
-
           p = Path("app/src/main/cpp/scrub_engine.cpp")
           s = p.read_text()
-          pattern = r"(?s)    bool decodeNextFrame\\(JNIEnv\\* env, bool skipCacheCopy, int64_t\\* outPtsUs, bool\\* outEos,.*?\\n    }\\n\\n    void destroy"
-          m = re.search(pattern, s)
-          if not m:
-              raise SystemExit("decodeNextFrame function boundary mismatch")
-          old = m.group(0)
+          start = s.find("    bool decodeNextFrame(")
+          if start < 0 or s.find("    bool decodeNextFrame(", start + 1) >= 0:
+              raise SystemExit("decodeNextFrame function start is missing or ambiguous")
+          end = s.find("\n    void destroy", start)
+          if end < 0:
+              raise SystemExit("decodeNextFrame function end marker is missing")
+          old = s[start:end]
           # Keep the existing signature and replace only the function body.
           brace = old.index("{")
           sig = old[:brace]
