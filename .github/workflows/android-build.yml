@@ -3438,6 +3438,124 @@ jobs:
           grep -q 'diagResumeStartWallUs > 0 && diagResumeFirstOutputPtsUs < 0' app/src/main/cpp/scrub_engine.cpp
           echo "Resume first-output timer validation passed."
 
+      - name: Drain ready decoder output before feeding input
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          p = Path("app/src/main/cpp/scrub_engine.cpp")
+          s = p.read_text()
+          pattern = r"(?s)    bool decodeNextFrame\\(JNIEnv\\* env, bool skipCacheCopy, int64_t\\* outPtsUs, bool\\* outEos,.*?\\n    }\\n\\n    void destroy"
+          m = re.search(pattern, s)
+          if not m:
+              raise SystemExit("decodeNextFrame function boundary mismatch")
+          old = m.group(0)
+          # Keep the existing signature and replace only the function body.
+          brace = old.index("{")
+          sig = old[:brace]
+          body = """{
+              if (!codec || !extractor) return false;
+              AMediaCodecBufferInfo info;
+              int loops = 0;
+              while (loops++ < maxPolls) {
+                  // First drain any output already waiting in MediaCodec. A full
+                  // output queue can otherwise make queueInputBuffer stall the
+                  // playback worker for tens or hundreds of milliseconds.
+                  ssize_t outIdx = AMediaCodec_dequeueOutputBuffer(codec, &info, 0);
+                  if (outIdx >= 0) {
+                      if (info.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM) {
+                          outputEos = true;
+                          *outEos = true;
+                      }
+                      bool render = info.size > 0 &&
+                          (presentAtOrAfterUs < 0 ||
+                           info.presentationTimeUs + frameDeltaUs / 2 >= presentAtOrAfterUs);
+                      AMediaCodec_releaseOutputBuffer(codec, outIdx, render);
+                      if (render) {
+                          *outPtsUs = info.presentationTimeUs;
+                          lastPtsUs = info.presentationTimeUs;
+                          if (present) {
+                              renderOesToScreen(env);
+                          } else {
+                              env->CallVoidMethod(surfaceTextureObj, midUpdateTexImage);
+                              updateSurfaceTextureMatrix(env);
+                          }
+                          if (!skipCacheCopy &&
+                              (cacheFromUs < 0 || info.presentationTimeUs >= cacheFromUs)) {
+                              storeCurrentOesInCache(info.presentationTimeUs);
+                          }
+                          return true;
+                      }
+                      continue;
+                  }
+
+                  // Feed input only after checking for ready output. Use a
+                  // non-blocking input dequeue so a playback tick has a strict
+                  // upper bound and cannot stall behind decoder back-pressure.
+                  if (!inputEos) {
+                      ssize_t inIdx = AMediaCodec_dequeueInputBuffer(codec, 0);
+                      if (inIdx >= 0) {
+                          size_t bufSize = 0;
+                          uint8_t* buf = AMediaCodec_getInputBuffer(codec, inIdx, &bufSize);
+                          ssize_t sampleSize = AMediaExtractor_readSampleData(extractor, buf, bufSize);
+                          if (sampleSize < 0) {
+                              AMediaCodec_queueInputBuffer(codec, inIdx, 0, 0, 0,
+                                  AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM);
+                              inputEos = true;
+                          } else {
+                              int64_t pts = AMediaExtractor_getSampleTime(extractor);
+                              AMediaCodec_queueInputBuffer(codec, inIdx, 0, sampleSize, pts, 0);
+                              AMediaExtractor_advance(extractor);
+                          }
+                      }
+                  }
+
+                  // Allow one short output wait after feeding. Subsequent loops
+                  // first drain output non-blockingly again.
+                  outIdx = AMediaCodec_dequeueOutputBuffer(codec, &info, 1000);
+                  if (outIdx >= 0) {
+                      if (info.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM) {
+                          outputEos = true;
+                          *outEos = true;
+                      }
+                      bool render = info.size > 0 &&
+                          (presentAtOrAfterUs < 0 ||
+                           info.presentationTimeUs + frameDeltaUs / 2 >= presentAtOrAfterUs);
+                      AMediaCodec_releaseOutputBuffer(codec, outIdx, render);
+                      if (render) {
+                          *outPtsUs = info.presentationTimeUs;
+                          lastPtsUs = info.presentationTimeUs;
+                          if (present) {
+                              renderOesToScreen(env);
+                          } else {
+                              env->CallVoidMethod(surfaceTextureObj, midUpdateTexImage);
+                              updateSurfaceTextureMatrix(env);
+                          }
+                          if (!skipCacheCopy &&
+                              (cacheFromUs < 0 || info.presentationTimeUs >= cacheFromUs)) {
+                              storeCurrentOesInCache(info.presentationTimeUs);
+                          }
+                          return true;
+                      }
+                  } else if (inputEos && outputEos) {
+                      *outEos = true;
+                      return false;
+                  }
+              }
+              return false;
+          }
+
+          """
+          replacement = sig + body + "    }\n\n    void destroy"
+          s = s[:m.start()] + replacement + s[m.end():]
+          p.write_text(s)
+          print("Decoder now drains queued output before feeding another sample; input dequeue is non-blocking.")
+          PY
+          grep -q 'AMediaCodec_dequeueInputBuffer(codec, 0)' app/src/main/cpp/scrub_engine.cpp
+          grep -q 'AMediaCodec_dequeueOutputBuffer(codec, &info, 0)' app/src/main/cpp/scrub_engine.cpp
+          echo "Output-first decoder flow validated."
+
       - name: Build debug APK
         run: |
           gradle --no-daemon --stacktrace assembleDebug
