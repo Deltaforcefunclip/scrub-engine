@@ -971,36 +971,15 @@ stats[19] = eng->diagInputStatus;
             : (eng->lastPtsUs >= 0 ? eng->lastPtsUs + elapsedUs : -1);
         int64_t candidatePts = -1;
         bool frameEos = false;
-        const bool sourceIs60Fps = eng->frameDeltaUs > 0 && eng->frameDeltaUs <= 20000;
-        if (sourceIs60Fps) {
-            // One 30fps tick consumes two sequential 60fps frames.
-            // The first updates SurfaceTexture only; the second is presented.
-            if (!eng->playbackHasHiddenFrame) {
-                int64_t hiddenPts = -1;
-                bool hiddenEos = false;
-                const bool hiddenOk = eng->decodeNextFrame(
-                    env, true, &hiddenPts, &hiddenEos, false, -1, -1, 128, 0, 12000);
-                eos = hiddenEos;
-                if (hiddenOk) {
-                    eng->playbackHasHiddenFrame = true;
-                    ++decodedFrames;
-                }
-            }
-            if (eng->playbackHasHiddenFrame && !eos) {
-                ok = eng->decodeNextFrame(
-                    env, true, &candidatePts, &frameEos, true, -1, -1, 128, 0, 12000);
-                eos = frameEos;
-                if (ok) {
-                    eng->playbackHasHiddenFrame = false;
-                    ++decodedFrames;
-                }
-            }
-        } else {
-            ok = eng->decodeNextFrame(
-                env, true, &candidatePts, &frameEos, true, -1, playTargetUs, 128, 0, 12000);
-            eos = frameEos;
-            decodedFrames = ok ? 1 : 0;
-        }
+        // Decode against the real playback clock. MediaCodec discards output
+        // older than playTargetUs and presents the first frame at/after the target.
+        // For 60fps sources this naturally selects roughly every second frame at
+        // a 30fps cadence; when late it skips stale frames instead of slowing time.
+        ok = eng->decodeNextFrame(
+            env, true, &candidatePts, &frameEos, true, -1, playTargetUs, 128, 0, 12000);
+        eos = frameEos;
+        decodedFrames = ok ? 1 : 0;
+        eng->playbackHasHiddenFrame = false;
         if (ok) {
             pts = candidatePts;
             if (resumeCatchup) {
