@@ -860,7 +860,7 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeStepFrame(
     } stepFlightGuard{eng};
     if (eng->latestSerial.load(std::memory_order_acquire) != requestSerial) return JNI_FALSE;
     int64_t t0 = nowUs();
-    jlong stats[33] = {-1, 0, 0, 0, 0, 0, 0, 0, (jlong)eng->frameCache.size(), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -999, -999, 0, 0, -1, -1};
+    jlong stats[37] = {-1, 0, 0, 0, 0, 0, 0, 0, (jlong)eng->frameCache.size(), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -999, -999, 0, 0, -1, -1};
     eng->diagInputWaitUs = 0;
     eng->diagOutputWaitUs = 0;
     eng->diagReleaseUs = 0;
@@ -920,7 +920,11 @@ stats[19] = eng->diagInputStatus;
     stats[28] = eng->diagResumeFailures;
     stats[29] = eng->diagResumeTargetUs;
     stats[30] = eng->diagResumeFirstOutputPtsUs;
-    env->SetLongArrayRegion(outStats, 0, 33, stats);
+    stats[33] = (jlong)eng->playbackReadyFrames.size();
+    stats[34] = eng->playbackQueueUnderflows;
+    stats[35] = eng->playbackPreparedFrames;
+    stats[36] = eng->playbackPresentedFrames;
+    env->SetLongArrayRegion(outStats, 0, 37, stats);
             return JNI_TRUE;
         }
         // Refill the GOP forward to the exact reverse target. Returning the first
