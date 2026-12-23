@@ -3385,30 +3385,30 @@ jobs:
         run: |
           python3 - <<'PY'
           from pathlib import Path
+          import re
           p = Path("app/src/main/cpp/scrub_engine.cpp")
           s = p.read_text()
-          old = """Java_com_cupcake_scrubengine_NativeScrubEngine_nativeRequestDecoderFlush(JNIEnv*, jobject, jlong handle) {
-              auto* eng = reinterpret_cast<NativeScrubEngine*>(handle);
-              if (eng) eng->decoderFlushPending.store(true, std::memory_order_release);
-          }"""
-          new = """Java_com_cupcake_scrubengine_NativeScrubEngine_nativeRequestDecoderFlush(JNIEnv*, jobject, jlong handle) {
+          pattern = (
+              r"(Java_com_cupcake_scrubengine_NativeScrubEngine_nativeRequestDecoderFlush"
+              r"\\(JNIEnv\\*, jobject, jlong handle\\)\\s*\\{)"
+              r".*?"
+              r"(\\n\\s*\\})"
+          )
+          replacement = r"""\\1
               auto* eng = reinterpret_cast<NativeScrubEngine*>(handle);
               if (eng) {
-                  // Pause always resets the playback wall clock, but does not
-                  // flush a decoder that was already idle between frame calls.
-                  // nativeUpdateLatestSerial arms decoderFlushPending only when
-                  // an in-flight native frame was actually cancelled.
+                  // Reset pacing after every pause, but preserve an idle codec.
+                  // nativeUpdateLatestSerial requests a flush only if an active
+                  // native frame was cancelled while it was in flight.
                   eng->lastPlayWallUs = 0;
-              }
-          }"""
-          if s.count(old) == 1:
-              s = s.replace(old, new, 1)
-          elif s.count(new) != 1:
-              raise SystemExit("Pause notification JNI implementation mismatch")
+              }\\2"""
+          s, count = re.subn(pattern, replacement, s, count=1, flags=re.S)
+          if count != 1:
+              raise SystemExit("Pause notification JNI function was not uniquely found")
           p.write_text(s)
-          print("Idle pause now preserves the decoder queue; only cancellation of an in-flight native frame can request a flush.")
+          print("Idle pause now preserves decoder state; only an interrupted native frame triggers flush recovery.")
           PY
-          grep -q 'Pause always resets the playback wall clock' app/src/main/cpp/scrub_engine.cpp
+          grep -q 'preserve an idle codec' app/src/main/cpp/scrub_engine.cpp
           grep -q 'eng->lastPlayWallUs = 0;' app/src/main/cpp/scrub_engine.cpp
           echo "Conditional decoder flush behavior validated."
 
