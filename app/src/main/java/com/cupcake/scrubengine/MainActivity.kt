@@ -2589,6 +2589,15 @@ stage("Main callback wait", pipelineSnap.map { it.callbackWaitMs })
         private var lastTouchX = 0f
         private var smoothSpeedDp = 0f
 
+        // A fast flick previews a small, direction-independent set of points
+        // along the OverScroller trajectory. Samples become denser near landing.
+        private val flingPreviewFractions = floatArrayOf(0.10f, 0.30f, 0.52f, 0.70f, 0.84f, 0.93f, 0.98f)
+        private var flingStartX = 0
+        private var flingFinalX = 0
+        private var nextFlingPreviewIndex = 0
+        private var flingPreviewCount = 0
+        private var flingCrossedCount = 0
+
         private var trimClipId: String? = null
         private var trimSide: Int = 0 // -1 left, +1 right
         private var trimOrigIn = 0L
@@ -2644,7 +2653,12 @@ stage("Main callback wait", pipelineSnap.map { it.callbackWaitMs })
                 val speedDp = abs(scroller.currVelocity) / density
                 smoothSpeedDp = speedDp
                 val mode = classifySpeed(speedDp)
-                emitScrub(newPos.toLong(), mode)
+                val totalDistance = abs(flingFinalX - flingStartX)
+                val travelled = abs(scroller.currX - flingStartX)
+                val progress = if (totalDistance > 0) {
+                    (travelled.toFloat() / totalDistance.toFloat()).coerceIn(0f, 1f)
+                } else 1f
+                emitFlingPreview(progress, mode)
                 invalidate()
 
                 val atEdge = scroller.currX <= 0 || scroller.currX >= maxScrollPx()
@@ -2763,6 +2777,31 @@ stage("Main callback wait", pipelineSnap.map { it.callbackWaitMs })
             val finalMs = playheadMs.toLong().coerceIn(0L, totalDurationMs)
             lastEmittedMs = finalMs
             onScrubEnd?.invoke(finalMs)
+            Log.i("CupcakeFling", "FLING_PREVIEW direction=${if (flingFinalX >= flingStartX) "FORWARD" else "BACKWARD"} emitted=$flingPreviewCount crossed=$flingCrossedCount candidates=${flingPreviewFractions.size} finalMs=$finalMs")
+            nextFlingPreviewIndex = 0
+        }
+
+        private fun emitFlingPreview(progress: Float, mode: ScrubMode) {
+            var selectedIndex = -1
+            while (nextFlingPreviewIndex < flingPreviewFractions.size &&
+                progress >= flingPreviewFractions[nextFlingPreviewIndex]) {
+                selectedIndex = nextFlingPreviewIndex
+                nextFlingPreviewIndex++
+                flingCrossedCount++
+            }
+            if (selectedIndex < 0) return
+
+            // If a display tick crossed several thresholds, keep only the
+            // latest one. This prevents burst requests and preserves latest-wins.
+            val fraction = flingPreviewFractions[selectedIndex]
+            val candidateX = flingStartX +
+                ((flingFinalX - flingStartX) * fraction).roundToInt()
+            val candidateMs = (candidateX / pxPerMs)
+                .roundToLong().coerceIn(0L, totalDurationMs)
+            if (candidateMs != lastEmittedMs) {
+                emitScrub(candidateMs, mode)
+                flingPreviewCount++
+            }
         }
 
         private fun maxScrollPx(): Int = (totalDurationMs * pxPerMs).roundToInt().coerceAtLeast(0)
@@ -2929,6 +2968,11 @@ stage("Main callback wait", pipelineSnap.map { it.callbackWaitMs })
                             isFlinging = true
                             val startX = (playheadMs * pxPerMs).roundToInt()
                             scroller.fling(startX, 0, (-vx).roundToInt(), 0, 0, maxScrollPx(), 0, 0)
+                            flingStartX = startX
+                            flingFinalX = scroller.finalX
+                            nextFlingPreviewIndex = 0
+                            flingPreviewCount = 0
+                            flingCrossedCount = 0
                             postOnAnimation(flingRunnable)
                         } else if (!wasTap) {
                             val finalMs = playheadMs.toLong().coerceIn(0L, totalDurationMs)
