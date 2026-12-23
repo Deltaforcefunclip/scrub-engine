@@ -569,9 +569,8 @@ public:
         diagOutputWaitUs = std::max<int64_t>(diagOutputWaitUs, nowUs() - outputWaitStartUs);
         if (outIdx == AMEDIACODEC_INFO_TRY_AGAIN_LATER) ++diagOutputTimeouts;
         if (outIdx >= 0) {
-                      if (info.size > 0 && diagResumeStartWallUs > 0 && diagResumeFirstOutputPtsUs < 0) {
+                      if (info.size > 0 && diagResumeFirstOutputPtsUs < 0) {
                           diagResumeFirstOutputPtsUs = info.presentationTimeUs;
-                          diagResumeFirstOutputCostUs = nowUs() - diagResumeStartWallUs;
                       }
             const int64_t currentSerial = activeStepSerial.load(std::memory_order_relaxed);
             if (currentSerial >= 0 && latestSerial.load(std::memory_order_relaxed) != currentSerial) {
@@ -591,9 +590,11 @@ public:
             if (render) {
                 *outPtsUs = info.presentationTimeUs;
                 lastPtsUs = info.presentationTimeUs;
-                const int64_t renderStartUs = nowUs();
-                if (present) renderOesToScreen(env);
-                diagRenderUs += nowUs() - renderStartUs;
+                if (present) {
+                    const int64_t renderStartUs = nowUs();
+                    renderOesToScreen(env);
+                    diagRenderUs += nowUs() - renderStartUs;
+                }
                 else {
                     env->CallVoidMethod(surfaceTextureObj, midUpdateTexImage);
                     updateSurfaceTextureMatrix(env);
