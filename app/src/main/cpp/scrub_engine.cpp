@@ -397,7 +397,7 @@ public:
             slot.serial != playbackQueueSerial) {
             slot.state = PlaybackSlotState::Retired;
             if (slot.frame.texId != 0) glDeleteTextures(1, &slot.frame.texId);
-            LOGW("PLAYBACK_SLOT_REJECT id=%llu state=%d slotSerial=%lld queueSerial=%lld",
+            LOGE("PLAYBACK_SLOT_REJECT id=%llu state=%d slotSerial=%lld queueSerial=%lld",
                  (unsigned long long)slot.slotId, (int)slot.state,
                  (long long)slot.serial, (long long)playbackQueueSerial);
             return false;
