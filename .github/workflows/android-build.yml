@@ -406,7 +406,20 @@ jobs:
           import re
           p = Path("app/src/main/cpp/scrub_engine.cpp")
           s = p.read_text()
-          pattern = r"(?s)    bool decodeNextFrame\(.*?\n    }\n\n    void destroy"
+          start = s.index("    bool decodeNextFrame(")
+          brace = s.index("{", start)
+          depth = 0
+          close = -1
+          for pos in range(brace, len(s)):
+              if s[pos] == "{":
+                  depth += 1
+              elif s[pos] == "}":
+                  depth -= 1
+                  if depth == 0:
+                      close = pos
+                      break
+          if close < 0:
+              raise SystemExit("Could not balance decodeNextFrame braces")
           replacement = """    bool decodeNextFrame(JNIEnv* env, bool skipCacheCopy, int64_t* outPtsUs, bool* outEos,
                          bool present = true, int64_t cacheFromUs = -1,
                          int64_t presentAtOrAfterUs = -1, int maxPolls = 250,
@@ -415,9 +428,6 @@ jobs:
               AMediaCodecBufferInfo info;
               int loops = 0;
               while (loops++ < maxPolls) {
-                  // Feed one compressed sample first, then immediately drain output.
-                  // Output-first polling added repeated 1ms waits and raised PLAY_FRAME
-                  // latency on the target device.
                   if (!inputEos) {
                       ssize_t inIdx = AMediaCodec_dequeueInputBuffer(codec, inputWaitUs);
                       if (inIdx >= 0) {
@@ -434,7 +444,6 @@ jobs:
                           }
                       }
                   }
-
                   ssize_t outIdx = AMediaCodec_dequeueOutputBuffer(codec, &info, 1000);
                   if (outIdx >= 0) {
                       if (info.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM) {
@@ -448,9 +457,8 @@ jobs:
                       if (render) {
                           *outPtsUs = info.presentationTimeUs;
                           lastPtsUs = info.presentationTimeUs;
-                          if (present) {
-                              renderOesToScreen(env);
-                          } else {
+                          if (present) renderOesToScreen(env);
+                          else {
                               env->CallVoidMethod(surfaceTextureObj, midUpdateTexImage);
                               updateSurfaceTextureMatrix(env);
                           }
@@ -464,12 +472,8 @@ jobs:
                   }
               }
               return false;
-          }
-
-          void destroy""" 
-          s, count = re.subn(pattern, lambda m: replacement, s, count=1)
-          if count != 1:
-              raise SystemExit("Output-first decoder function replacement mismatch")
+          }"""
+          s = s[:start] + replacement + s[close + 1:]
           p.write_text(s)
           print("Decoder now drains ready output before feeding additional input.")
           PY
