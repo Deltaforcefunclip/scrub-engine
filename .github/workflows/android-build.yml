@@ -2836,46 +2836,6 @@ jobs:
           grep -q 'val late = wallElapsed > (maxOf(33L, activePl.clip.frameDeltaMs) + 10L)' app/src/main/java/com/cupcake/scrubengine/MainActivity.kt
           echo "30 FPS playback pacing and matching late threshold validated."
 
-      - name: Measure pause recovery seek and codec flush cost
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          p = Path("app/src/main/cpp/scrub_engine.cpp")
-          s = p.read_text()
-          seek = "        AMediaExtractor_seekTo(eng->extractor, resumeTarget, AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC);"
-          flush = "        media_status_t resumeFlushStatus = AMediaCodec_flush(eng->codec);"
-          if s.count(seek) != 1 or s.count(flush) != 1:
-              raise SystemExit("Pause/resume seek or flush anchor mismatch")
-          s = s.replace(
-              seek,
-              "        const int64_t resumeSeekStartUs = nowUs();\n" + seek +
-              "\n        const int64_t resumeSeekCostUs = nowUs() - resumeSeekStartUs;",
-              1
-          )
-          s = s.replace(
-              flush,
-              "        const int64_t resumeFlushStartUs = nowUs();\n" + flush +
-              "\n        const int64_t resumeFlushCostUs = nowUs() - resumeFlushStartUs;",
-              1
-          )
-          success = "        eng->resumeCatchupTargetUs = resumeTarget;"
-          if s.count(success) != 1:
-              raise SystemExit("Resume completion anchor mismatch")
-          s = s.replace(
-              success,
-              success + """
-                  LOGI("PLAYBACK_RESUME_COST seek=%.3fms flush=%.3fms target=%lld last=%lld",
-                       resumeSeekCostUs / 1000.0, resumeFlushCostUs / 1000.0,
-                       (long long)resumeTarget, (long long)eng->lastPtsUs);""",
-              1
-          )
-          p.write_text(s)
-          print("Added timing for extractor seek and codec flush; playback behavior is unchanged.")
-          PY
-          grep -q 'PLAYBACK_RESUME_COST seek=' app/src/main/cpp/scrub_engine.cpp
-          echo "Pause recovery timing instrumentation validated."
-
-
       - name: Export resume recovery timings to diagnostic report
         run: |
           python3 - <<'PY'
