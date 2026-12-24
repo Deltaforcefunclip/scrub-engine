@@ -1093,15 +1093,16 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
         return presented ? JNI_TRUE : JNI_FALSE;
     }
 
-    const bool decoderNearForwardTarget =
-        eng->lastPtsUs >= 0 &&
-        std::llabs(targetUs - eng->lastPtsUs) <= 1500000;
+    // Continue the same forward GOP walk while the extractor/codec has
+    // demonstrably advanced. The visible PTS can remain far behind a fast
+    // flick target when intermediate previews fail; using lastPtsUs as a
+    // proximity gate caused every following pointer sample to flush the
+    // decoder again before the in-flight GOP could catch up.
     const bool forwardSeekProgressed =
         mode == MODE_FAST_SWIPE &&
         eng->scrubForwardSeekPending &&
         nowUs() - eng->scrubForwardSeekLastCallUs <= 250000 &&
         targetUs >= eng->scrubForwardSeekTargetUs &&
-        decoderNearForwardTarget &&
         (eng->diagQueuedBuffers > eng->scrubForwardQueuedAtLastCall ||
          eng->diagDequeuedBuffers > eng->scrubForwardDequeuedAtLastCall);
     const bool continueForwardSeek = forwardSeekProgressed && !reverseTarget;
