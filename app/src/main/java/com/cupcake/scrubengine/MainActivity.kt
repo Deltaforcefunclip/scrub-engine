@@ -1185,10 +1185,12 @@ class MainActivity : AppCompatActivity() {
         val sourceMs = (active.clip.sourceInMs + (playheadMs - active.timelineStartMs))
             .coerceIn(active.clip.sourceInMs, active.clip.sourceOutMs)
         playbackStartPending = true
+        diagnostics.recordPlaybackPlayTap(System.nanoTime())
         btnPlay.setIconType(IconView.Type.PAUSE)
         playbackAudio.play(active.clip.sourceKey, active.clip.uri, sourceMs) {
             handler.post {
                 if (!playbackStartPending) return@post
+                diagnostics.recordPlaybackAudioReady(System.nanoTime())
                 playbackStartPending = false
                 beginPlaybackAfterAudioReady()
             }
@@ -1254,7 +1256,9 @@ class MainActivity : AppCompatActivity() {
 
         val activePl = pl
         playbackRequestInFlight = true
-        diagnostics.recordPlayRequest(System.nanoTime())
+        val playRequestNs = System.nanoTime()
+        diagnostics.recordPlayRequest(playRequestNs)
+        diagnostics.recordPlaybackFirstRequest(playRequestNs)
 
         val stepStartWall = SystemClock.elapsedRealtime()
 
@@ -1272,6 +1276,7 @@ class MainActivity : AppCompatActivity() {
                 playbackRequestInFlight = false
             },
             onResult = { res ->
+                diagnostics.recordPlaybackNativeCallback(System.nanoTime())
                 diagnostics.tracePlayStepCallback(!isPlaying)
                 if (!isPlaying) return@stepFrameInClip
                 diagnostics.recordPlaybackQueue(res.playbackReadyDepth, res.playbackQueueUnderflows, res.playbackPreparedFrames, res.playbackPresentedFrames)
@@ -1306,7 +1311,10 @@ class MainActivity : AppCompatActivity() {
                     // Keep the independent audio clock aligned to the actual
                     // source PTS presented by the video decoder.
                     playbackAudio.syncToVideoPosition(activePl.clip.sourceKey, outSourceMs)
-                    if (res.presentedAtNs > 0L) diagnostics.recordPresentedFrame(res.presentedAtNs, res.decodedFrames, outSourceMs)
+                    if (res.presentedAtNs > 0L) {
+                        diagnostics.recordPlaybackPresented(res.presentedAtNs)
+                        diagnostics.recordPresentedFrame(res.presentedAtNs, res.decodedFrames, outSourceMs)
+                    }
                     diagnostics.recordPlaybackFrame(System.nanoTime(), res.workerQueueMs, res.nativeWallMs, res.decodeMs, res.mainCallbackWaitMs, res.decoderInputWaitMs, res.decoderOutputWaitMs, res.decoderReleaseMs, res.decoderRenderMs, res.decoderInputBufferMs, res.decoderSampleReadMs, res.decoderQueueInputMs, res.decoderExtractorAdvanceMs)
                     val mapped = (activePl.timelineStartMs + (outSourceMs - activePl.clip.sourceInMs))
                         .coerceIn(activePl.timelineStartMs, activePl.timelineEndMs)
@@ -2107,7 +2115,12 @@ class MainActivity : AppCompatActivity() {
         private val pipelineEvents = ArrayList<PipelineEvent>(400)
         private data class PauseEvent(
             val pauseNs: Long,
+            var playTapNs: Long = 0L,
+            var audioReadyNs: Long = 0L,
             var resumeNs: Long = 0L,
+            var firstRequestNs: Long = 0L,
+            var nativeCallbackNs: Long = 0L,
+            var firstPresentedNs: Long = 0L,
             var firstFrameNs: Long = 0L,
             var firstQueueMs: Float = -1f,
             var firstNativeWallMs: Float = -1f,
@@ -2137,6 +2150,18 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        fun recordPlaybackPlayTap(nowNs: Long) {
+            synchronized(pauseEvents) {
+                activePause?.let { if (it.playTapNs == 0L) it.playTapNs = nowNs }
+            }
+        }
+
+        fun recordPlaybackAudioReady(nowNs: Long) {
+            synchronized(pauseEvents) {
+                activePause?.let { if (it.audioReadyNs == 0L) it.audioReadyNs = nowNs }
+            }
+        }
+
         fun recordPlaybackResume(nowNs: Long) {
             synchronized(pauseEvents) {
                 val event = activePause ?: return
@@ -2144,6 +2169,24 @@ class MainActivity : AppCompatActivity() {
                     event.resumeNs = nowNs
                     synchronized(lock) { lastPlayRequestNs = 0L; lastPresentedNs = 0L; lastPresentedPtsMs = -1L }
                 }
+            }
+        }
+
+        fun recordPlaybackFirstRequest(nowNs: Long) {
+            synchronized(pauseEvents) {
+                activePause?.let { if (it.firstRequestNs == 0L) it.firstRequestNs = nowNs }
+            }
+        }
+
+        fun recordPlaybackNativeCallback(nowNs: Long) {
+            synchronized(pauseEvents) {
+                activePause?.let { if (it.nativeCallbackNs == 0L) it.nativeCallbackNs = nowNs }
+            }
+        }
+
+        fun recordPlaybackPresented(nowNs: Long) {
+            synchronized(pauseEvents) {
+                activePause?.let { if (it.firstPresentedNs == 0L) it.firstPresentedNs = nowNs }
             }
         }
 
@@ -2464,9 +2507,14 @@ stage("Main callback wait", pipelineSnap.map { it.callbackWaitMs })
                 sb.appendLine("  Belum ada sesi pause/resume yang tercatat.")
             } else {
                 pauseSnap.forEachIndexed { index, event ->
-                    val pauseMs = if (event.resumeNs > 0L) (event.resumeNs - event.pauseNs) / 1_000_000.0 else -1.0
+                    val pauseMs = if (event.playTapNs > 0L) (event.playTapNs - event.pauseNs) / 1_000_000.0 else -1.0
+                    val audioWaitMs = if (event.audioReadyNs > 0L && event.playTapNs > 0L) (event.audioReadyNs - event.playTapNs) / 1_000_000.0 else -1.0
+                    val requestWaitMs = if (event.firstRequestNs > 0L && event.resumeNs > 0L) (event.firstRequestNs - event.resumeNs) / 1_000_000.0 else -1.0
+                    val nativeWaitMs = if (event.nativeCallbackNs > 0L && event.firstRequestNs > 0L) (event.nativeCallbackNs - event.firstRequestNs) / 1_000_000.0 else -1.0
+                    val presentWaitMs = if (event.firstPresentedNs > 0L && event.nativeCallbackNs > 0L) (event.firstPresentedNs - event.nativeCallbackNs) / 1_000_000.0 else -1.0
                     val firstFrameMs = if (event.firstFrameNs > 0L && event.resumeNs > 0L) (event.firstFrameNs - event.resumeNs) / 1_000_000.0 else -1.0
                     sb.appendLine("  Sesi ${index + 1}: pauseDuration=${if (pauseMs >= 0) "%.1fms".format(pauseMs) else "belum resume"} firstFrameAfterResume=${if (firstFrameMs >= 0) "%.1fms".format(firstFrameMs) else "belum ada frame"}")
+                    sb.appendLine("    Stages: audioReadyFromTap=${"%.1f".format(audioWaitMs)}ms firstRequestAfterAudioReady=${"%.1f".format(requestWaitMs)}ms nativeCallback=${"%.1f".format(nativeWaitMs)}ms presentAfterCallback=${"%.1f".format(presentWaitMs)}ms")
                      if (event.firstFrameNs > 0L) {
                          sb.appendLine("    First frame: queue=${"%.1f".format(event.firstQueueMs)}ms native=${"%.1f".format(event.firstNativeWallMs)}ms callback=${"%.1f".format(event.firstCallbackWaitMs)}ms")
                          sb.appendLine("    Decoder: inputWait=${"%.1f".format(event.firstInputWaitMs)}ms outputWait=${"%.1f".format(event.firstOutputWaitMs)}ms release=${"%.1f".format(event.firstReleaseMs)}ms render=${"%.1f".format(event.firstRenderMs)}ms")
