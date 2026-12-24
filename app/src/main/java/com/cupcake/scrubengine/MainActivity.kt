@@ -126,6 +126,8 @@ class MainActivity : AppCompatActivity() {
     private var playbackVsyncWaitMaxMs = 0.0
     private var playbackImmediateRequests = 0
     private var playbackVsyncRequests = 0
+    // Diagnostic-only throttle for identifying long audio-clock gate stalls.
+    private var playbackGateDiagnosticWallMs = 0L
     // Diagnostic-only timings for each playback cycle; never affect pacing.
     private var playbackCycleSampleCount = 0
     private var playbackCycleWorkerTotalMs = 0.0
@@ -148,7 +150,29 @@ class MainActivity : AppCompatActivity() {
         object : Choreographer.FrameCallback {
             override fun doFrame(frameTimeNs: Long) {
                 if (!isPlaying) return
-                val dueNow = playbackFirstFramePending || isPlaybackFrameDueFromAudioClock()
+                val audioGateMs = playbackAudio.clockPositionMs()
+                val lastPtsForGateMs = lastPlaybackSourcePtsMs
+                val nextPtsForGateMs = if (lastPtsForGateMs >= 0L) {
+                    lastPtsForGateMs + PLAYBACK_FRAME_INTERVAL_MS
+                } else -1L
+                val gateGapMs = if (audioGateMs >= 0L && nextPtsForGateMs >= 0L) {
+                    nextPtsForGateMs - PLAYBACK_AUDIO_EARLY_TOLERANCE_MS - audioGateMs
+                } else 0L
+                val dueNow = playbackFirstFramePending || audioGateMs < 0L ||
+                    lastPtsForGateMs < 0L ||
+                    audioGateMs + PLAYBACK_AUDIO_EARLY_TOLERANCE_MS >= nextPtsForGateMs
+                if (!dueNow && gateGapMs >= 100L) {
+                    val wallNow = SystemClock.elapsedRealtime()
+                    if (wallNow - playbackGateDiagnosticWallMs >= 250L) {
+                        playbackGateDiagnosticWallMs = wallNow
+                        diagnostics.recordInfo(
+                            "PLAY_GATE_WAIT",
+                            "session=\u0024playbackSessionGeneration audio=\u0024{audioGateMs}ms lastVideo=\u0024{lastPtsForGateMs}ms " +
+                                "nextVideo=\u0024{nextPtsForGateMs}ms gap=\u0024{gateGapMs}ms firstPending=\u0024playbackFirstFramePending " +
+                                "requestInFlight=\u0024playbackRequestInFlight retryPending=\u0024playbackRetryPending"
+                        )
+                    }
+                }
                 if (!playbackRequestInFlight && !playbackRetryPending && dueNow) {
                     if (playbackFirstFramePending) {
                         playbackFirstFramePending = false
