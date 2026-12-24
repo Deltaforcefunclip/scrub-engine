@@ -114,7 +114,7 @@ class MainActivity : AppCompatActivity() {
     private var holdDirection = 0
     private var lastPlayStepWallMs = 0L
     private var lastPlaybackUiUpdateWallMs = 0L
-    private var lastPlaybackSourcePtsMs = -1L
+    @Volatile private var lastPlaybackSourcePtsMs = -1L
     private var playbackFrameDoneNs = 0L
     private var playbackGateRemainingAtDoneMs = 0L
     private var playbackSchedulerSampleCount = 0
@@ -1303,9 +1303,14 @@ class MainActivity : AppCompatActivity() {
             direction = 3,
             fallbackSourceMs = fallbackSourceMs,
             onClipInfo = { applyClipInfoUpdate(activePl.clip.sourceKey, it) },
-            onWorkerComplete = {
-                // Decoder worker releases the in-flight gate before UI delivery.
-                // Choreographer can request the next frame even if UI bookkeeping lags.
+            onWorkerComplete = { workerResult ->
+                // Publish the native presentation PTS before opening the request gate.
+                // The main-thread Choreographer may run before onResult is delivered;
+                // without this early publication it can evaluate the audio gate against
+                // the previous frame and schedule the next decode too early.
+                if (isPlaying && workerResult.renderedPtsMs >= 0L) {
+                    lastPlaybackSourcePtsMs = workerResult.renderedPtsMs
+                }
                 playbackRequestInFlight = false
             },
             onResult = { res ->
