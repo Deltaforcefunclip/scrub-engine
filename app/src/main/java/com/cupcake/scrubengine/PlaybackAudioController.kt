@@ -18,6 +18,8 @@ internal class PlaybackAudioController(context: Context) {
     private var unavailableKey: String? = null
     private var pendingSourceMs = 0L
     private var lastSyncMs = 0L
+    private var lastSyncedSourceMs = -1L
+    private var seekInFlight = false
 
     fun play(key: String, uri: Uri, sourceMs: Long) {
         val target = sourceMs.coerceAtLeast(0L)
@@ -30,17 +32,22 @@ internal class PlaybackAudioController(context: Context) {
         pendingSourceMs = target
         val current = player ?: return
         if (!prepared) return
-        val now = SystemClock.elapsedRealtime()
         try {
-            if (!current.isPlaying) {
-                current.seekTo(target.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
-                current.start()
-                lastSyncMs = now
+            if (current.isPlaying) return
+            if (seekInFlight) {
+                // The settled-playhead seek is still completing; the seek
+                // callback will start audio from the aligned position.
+                return
             }
-            // Keep audio running continuously. Re-seeking every 500 ms makes
-            // MediaPlayer audibly stutter when video decode is late.
-
+            if (lastSyncedSourceMs >= 0L && kotlin.math.abs(lastSyncedSourceMs - target) <= 45L) {
+                current.start()
+                lastSyncMs = SystemClock.elapsedRealtime()
+            } else {
+                seekInFlight = true
+                current.seekTo(target.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+            }
         } catch (e: IllegalStateException) {
+            seekInFlight = false
             Log.w(TAG, "AUDIO_SYNC_FAILED key=" + key, e)
         }
     }
@@ -64,10 +71,12 @@ internal class PlaybackAudioController(context: Context) {
         if (!prepared) return
         try {
             if (current.isPlaying) current.pause()
+            seekInFlight = true
             current.seekTo(target.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
             lastSyncMs = SystemClock.elapsedRealtime()
             Log.i(TAG, "AUDIO_SYNC_PAUSED key=" + key + " sourceMs=" + target)
         } catch (e: IllegalStateException) {
+            seekInFlight = false
             Log.w(TAG, "AUDIO_SYNC_PAUSED_FAILED key=" + key, e)
         }
     }
@@ -80,6 +89,8 @@ internal class PlaybackAudioController(context: Context) {
         shouldPlay = startWhenReady
         pendingSourceMs = sourceMs
         prepared = false
+        seekInFlight = false
+        lastSyncedSourceMs = -1L
         try {
             val next = MediaPlayer()
             player = next
@@ -94,17 +105,29 @@ internal class PlaybackAudioController(context: Context) {
                 prepared = true
                 try {
                     val targetMs = pendingSourceMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                    seekInFlight = true
                     ready.seekTo(targetMs)
                     lastSyncMs = SystemClock.elapsedRealtime()
-                    if (shouldPlay) {
-                        ready.start()
-                        Log.i(TAG, "AUDIO_READY key=" + key + " sourceMs=" + pendingSourceMs)
-                    } else {
-                        Log.i(TAG, "AUDIO_SYNC_READY key=" + key + " sourceMs=" + pendingSourceMs)
-                    }
+                    Log.i(TAG, "AUDIO_SEEK_REQUESTED key=" + key + " sourceMs=" + pendingSourceMs)
                 } catch (e: IllegalStateException) {
                     Log.w(TAG, "AUDIO_PREPARE_SYNC_FAILED key=" + key, e)
                     releasePlayer()
+                }
+            }
+            next.setOnSeekCompleteListener { completed ->
+                if (token != generation || completed !== player) return@setOnSeekCompleteListener
+                seekInFlight = false
+                lastSyncedSourceMs = pendingSourceMs
+                lastSyncMs = SystemClock.elapsedRealtime()
+                if (shouldPlay) {
+                    try {
+                        if (!completed.isPlaying) completed.start()
+                        Log.i(TAG, "AUDIO_SEEK_ALIGNED_START key=" + key + " sourceMs=" + lastSyncedSourceMs)
+                    } catch (e: IllegalStateException) {
+                        Log.w(TAG, "AUDIO_START_AFTER_SEEK_FAILED key=" + key, e)
+                    }
+                } else {
+                    Log.i(TAG, "AUDIO_SEEK_ALIGNED key=" + key + " sourceMs=" + lastSyncedSourceMs)
                 }
             }
             next.setOnErrorListener { failed, what, extra ->
@@ -142,6 +165,8 @@ internal class PlaybackAudioController(context: Context) {
         player = null
         activeKey = null
         prepared = false
+        seekInFlight = false
+        lastSyncedSourceMs = -1L
         shouldPlay = false
         try {
             old?.setOnPreparedListener(null)
