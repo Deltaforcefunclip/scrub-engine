@@ -1521,10 +1521,10 @@ class MainActivity : AppCompatActivity() {
             diagnostics.recordInfo(
                 "PLAY_CYCLE",
                 "samples=$playbackCycleSampleCount " +
-                    "workerAvg=\${"%.1f".format(playbackCycleWorkerTotalMs / n)}ms workerMax=\${"%.1f".format(playbackCycleWorkerMaxMs)}ms " +
-                    "dispatchAvg=\${"%.1f".format(playbackCycleDispatchTotalMs / n)}ms dispatchMax=\${"%.1f".format(playbackCycleDispatchMaxMs)}ms " +
-                    "mainWorkAvg=\${"%.1f".format(playbackCycleMainTotalMs / n)}ms mainWorkMax=\${"%.1f".format(playbackCycleMainMaxMs)}ms " +
-                    "handoffAvg=\${"%.1f".format(playbackCycleHandoffTotalMs / n)}ms handoffMax=\${"%.1f".format(playbackCycleHandoffMaxMs)}ms"
+                    "workerAvg=${"%.1f".format(playbackCycleWorkerTotalMs / n)}ms workerMax=${"%.1f".format(playbackCycleWorkerMaxMs)}ms " +
+                    "dispatchAvg=${"%.1f".format(playbackCycleDispatchTotalMs / n)}ms dispatchMax=${"%.1f".format(playbackCycleDispatchMaxMs)}ms " +
+                    "mainWorkAvg=${"%.1f".format(playbackCycleMainTotalMs / n)}ms mainWorkMax=${"%.1f".format(playbackCycleMainMaxMs)}ms " +
+                    "handoffAvg=${"%.1f".format(playbackCycleHandoffTotalMs / n)}ms handoffMax=${"%.1f".format(playbackCycleHandoffMaxMs)}ms"
             )
             playbackCycleSampleCount = 0
             playbackCycleWorkerTotalMs = 0.0
