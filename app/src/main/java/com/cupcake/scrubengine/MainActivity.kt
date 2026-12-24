@@ -110,27 +110,34 @@ class MainActivity : AppCompatActivity() {
     private var holdDirection = 0
     private var lastPlayStepWallMs = 0L
     private var lastPlaybackUiUpdateWallMs = 0L
-    private var nextPlaybackFrameDeadlineNs = 0L
+    private var lastPlaybackSourcePtsMs = -1L
     @Volatile private var playbackRequestInFlight = false
     private var playbackRetryPending = false
     private val playbackFrameCallback: Choreographer.FrameCallback =
         object : Choreographer.FrameCallback {
             override fun doFrame(frameTimeNs: Long) {
                 if (!isPlaying) return
-                if (nextPlaybackFrameDeadlineNs == 0L) nextPlaybackFrameDeadlineNs = frameTimeNs
-                if (frameTimeNs >= nextPlaybackFrameDeadlineNs &&
-                    !playbackRequestInFlight && !playbackRetryPending) {
-                    // Keep the deadline phase-locked to the original start time.
-                    // If the decoder worker is busy, do not discard this deadline:
-                    // request on the first available vsync instead of waiting a
-                    // further 33ms and creating an avoidable 66ms request gap.
+                if (!playbackRequestInFlight && !playbackRetryPending &&
+                    isPlaybackFrameDueFromAudioClock()) {
                     runNextPlayFrame()
-                    do { nextPlaybackFrameDeadlineNs += 33_333_333L }
-                    while (nextPlaybackFrameDeadlineNs <= frameTimeNs)
                 }
                 if (isPlaying) Choreographer.getInstance().postFrameCallback(this)
             }
         }
+    /**
+     * Audio is the playback master clock. Request a video frame only when the
+     * audio timeline has advanced to its next 30fps presentation slot.
+     * If audio is unavailable, retain the old wall-clock 30fps fallback.
+     */
+    private fun isPlaybackFrameDueFromAudioClock(): Boolean {
+        val audioMs = playbackAudio.clockPositionMs()
+        if (audioMs < 0L) return true
+        val lastPts = lastPlaybackSourcePtsMs
+        if (lastPts < 0L) return true
+        val nextVideoPts = lastPts + PLAYBACK_FRAME_INTERVAL_MS
+        return audioMs + PLAYBACK_AUDIO_EARLY_TOLERANCE_MS >= nextVideoPts
+    }
+
     private fun schedulePlaybackRetry() {
         if (!isPlaying || playbackRetryPending) return
         playbackRetryPending = true
@@ -1192,9 +1199,14 @@ class MainActivity : AppCompatActivity() {
         if (isFinishing || isDestroyed || isPlaying) return
         diagnostics.recordPlaybackResume(System.nanoTime())
         playbackPendingRetries = 0
+        val active = findPlacement(playheadMs)
+        lastPlaybackSourcePtsMs = active?.let {
+            (it.clip.sourceInMs + (playheadMs - it.timelineStartMs)).coerceAtLeast(0L) -
+                PLAYBACK_FRAME_INTERVAL_MS
+        } ?: -1L
         isPlaying = true
         lastPlayStepWallMs = SystemClock.elapsedRealtime()
-        nextPlaybackFrameDeadlineNs = 0L
+        lastPlaybackSourcePtsMs = -1L
         playbackRequestInFlight = false
         playbackRetryPending = false
         Choreographer.getInstance().postFrameCallback(playbackFrameCallback)
@@ -1212,7 +1224,7 @@ class MainActivity : AppCompatActivity() {
         isPlaying = false
         Choreographer.getInstance().removeFrameCallback(playbackFrameCallback)
         handler.removeCallbacks(playRunnable)
-        nextPlaybackFrameDeadlineNs = 0L
+        lastPlaybackSourcePtsMs = -1L
         playbackRequestInFlight = false
         playbackRetryPending = false
         btnPlay.setIconType(IconView.Type.PLAY)
@@ -1289,6 +1301,7 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 if (outSourceMs >= 0L) {
+                    lastPlaybackSourcePtsMs = outSourceMs
                     // Keep the independent audio clock aligned to the actual
                     // source PTS presented by the video decoder.
                     playbackAudio.syncToVideoPosition(activePl.clip.sourceKey, outSourceMs)
@@ -3320,4 +3333,9 @@ stage("Main callback wait", pipelineSnap.map { it.callbackWaitMs })
             return 60000L
         }
     }
+    private companion object {
+        const val PLAYBACK_FRAME_INTERVAL_MS = 33L
+        const val PLAYBACK_AUDIO_EARLY_TOLERANCE_MS = 7L
+    }
+
 }
