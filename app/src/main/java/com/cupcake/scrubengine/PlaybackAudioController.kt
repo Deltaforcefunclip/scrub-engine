@@ -102,6 +102,7 @@ internal class PlaybackAudioController(
             }
 
             seekTargetSourceMs = target
+            seekCorrectionAttempts = 0
             seekInFlight = true
             current.seekTo(target.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
             diagnostic("AUDIO_SEEK_REQUEST key=" + key + " target=" + target + "ms reason=play delta=" +
@@ -188,6 +189,7 @@ internal class PlaybackAudioController(
         shouldPlay = false
         audioClockBasePositionMs = -1L
         audioClockBaseNs = 0L
+        audioStartBaselineMs = -1L
         pendingStartCallback = null
         handler.removeCallbacks(audioStartPoll)
         pendingSourceMs = target
@@ -341,6 +343,7 @@ internal class PlaybackAudioController(
         shouldPlay = false
         audioClockBasePositionMs = -1L
         audioClockBaseNs = 0L
+        audioStartBaselineMs = -1L
         pendingStartCallback = null
         handler.removeCallbacks(audioStartPoll)
         try { if (prepared && player?.isPlaying == true) player?.pause() }
@@ -366,6 +369,7 @@ internal class PlaybackAudioController(
         lastDriftCheckWallMs = 0L
         audioClockBasePositionMs = -1L
         audioClockBaseNs = 0L
+        audioStartBaselineMs = -1L
         lastClockDiagnosticWallMs = 0L
         clockSampleCalls = 0L
         clockRawUpdates = 0L
