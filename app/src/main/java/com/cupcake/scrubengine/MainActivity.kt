@@ -1200,13 +1200,14 @@ class MainActivity : AppCompatActivity() {
         diagnostics.recordPlaybackResume(System.nanoTime())
         playbackPendingRetries = 0
         val active = findPlacement(playheadMs)
+        // The currently visible frame is the playback origin. Do not reset this
+        // to -1: doing so bypasses audio-clock pacing and immediately triggers
+        // the expensive native startup/queue-prime call on the first vsync.
         lastPlaybackSourcePtsMs = active?.let {
-            (it.clip.sourceInMs + (playheadMs - it.timelineStartMs)).coerceAtLeast(0L) -
-                PLAYBACK_FRAME_INTERVAL_MS
+            (it.clip.sourceInMs + (playheadMs - it.timelineStartMs)).coerceAtLeast(0L)
         } ?: -1L
         isPlaying = true
         lastPlayStepWallMs = SystemClock.elapsedRealtime()
-        lastPlaybackSourcePtsMs = -1L
         playbackRequestInFlight = false
         playbackRetryPending = false
         Choreographer.getInstance().postFrameCallback(playbackFrameCallback)
