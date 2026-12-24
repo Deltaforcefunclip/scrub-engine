@@ -1003,6 +1003,13 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
         eng->resumeCatchupPending = false;
         eng->needsResync = true;
         eng->resyncTargetUs = targetUs;
+        // A forward-GOP continuation from before playback is no longer valid:
+        // playback has moved the decoder cursor independently of scrub state.
+        eng->scrubForwardSeekPending = false;
+        eng->scrubForwardSeekTargetUs = -1;
+        eng->scrubForwardSeekLastCallUs = 0;
+        eng->scrubForwardQueuedAtLastCall = eng->diagQueuedBuffers;
+        eng->scrubForwardDequeuedAtLastCall = eng->diagDequeuedBuffers;
         LOGI("PLAYBACK_TO_SCRUB_RESYNC targetUs=%lld lastPtsUs=%lld previousSerial=%lld",
              (long long)targetUs, (long long)eng->lastPtsUs,
              (long long)previousPlaybackSerial);
@@ -1100,6 +1107,7 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
     // decoder again before the in-flight GOP could catch up.
     const bool forwardSeekProgressed =
         mode == MODE_FAST_SWIPE &&
+        !eng->needsResync &&
         eng->scrubForwardSeekPending &&
         nowUs() - eng->scrubForwardSeekLastCallUs <= 250000 &&
         targetUs >= eng->scrubForwardSeekTargetUs &&
