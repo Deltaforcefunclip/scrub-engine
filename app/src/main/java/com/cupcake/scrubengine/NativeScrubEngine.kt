@@ -47,6 +47,7 @@ class NativeScrubEngine : CupcakeScrubEngine {
         val timelinePosMs: Long,
         val mode: ScrubMode,
         val forceFlush: Boolean,
+        val direction: Int,
         val serial: Long,
         val onClipInfo: ((VideoClipInfo) -> Unit)?
     )
@@ -71,7 +72,7 @@ class NativeScrubEngine : CupcakeScrubEngine {
     private external fun nativeAttachSurface(handle: Long, surface: Surface): Boolean
     private external fun nativeDetachSurface(handle: Long)
     private external fun nativeScrubTo(
-        handle: Long, targetUs: Long, mode: Int, serial: Long, forceFlush: Boolean, outStats: LongArray
+        handle: Long, targetUs: Long, mode: Int, direction: Int, serial: Long, forceFlush: Boolean, outStats: LongArray
     ): Boolean
     private external fun nativeUpdateLatestSerial(handle: Long, serial: Long)
     private external fun nativeOnFrameAvailable(handle: Long)
@@ -202,6 +203,7 @@ class NativeScrubEngine : CupcakeScrubEngine {
         timelinePosMs: Long,
         mode: ScrubMode,
         forceFlush: Boolean,
+        direction: Int,
         onClipInfo: ((VideoClipInfo) -> Unit)?,
         onFrameRendered: ((ScrubFrameResult) -> Unit)?
     ) {
@@ -217,6 +219,7 @@ class NativeScrubEngine : CupcakeScrubEngine {
                 timelinePosMs = timelinePosMs.coerceAtLeast(0L),
                 mode = mode,
                 forceFlush = forceFlush,
+                direction = direction.coerceIn(-1, 1),
                 serial = serial,
                 onClipInfo = onClipInfo
             )
@@ -255,7 +258,7 @@ class NativeScrubEngine : CupcakeScrubEngine {
                             scrubStatsBuffer[0] = -1L
                             rendered = nativeScrubTo(
                                 h, req.targetSourceMs * 1000L, req.mode.nativeValue,
-                                req.serial, req.forceFlush, scrubStatsBuffer
+                                req.direction, req.serial, req.forceFlush, scrubStatsBuffer
                             )
                             if (scrubStatsBuffer[0] >= 0L) framePtsMs = scrubStatsBuffer[0] / 1000L
                             frameDecodeMs = scrubStatsBuffer[1] / 1000f
@@ -296,7 +299,7 @@ class NativeScrubEngine : CupcakeScrubEngine {
                     scrubStatsBuffer.fill(0L)
                     scrubStatsBuffer[0] = -1L
                     val ok = nativeScrubTo(
-                        h, req.targetSourceMs * 1000L, req.mode.nativeValue, req.serial, req.forceFlush, scrubStatsBuffer
+                        h, req.targetSourceMs * 1000L, req.mode.nativeValue, req.direction, req.serial, req.forceFlush, scrubStatsBuffer
                     )
                     val res = ScrubFrameResult(
                         clipId = activeClipId,

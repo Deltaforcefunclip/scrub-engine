@@ -136,6 +136,7 @@ interface CupcakeScrubEngine {
         timelinePosMs: Long,
         mode: ScrubMode,
         forceFlush: Boolean = false,
+        direction: Int = 0,
         onClipInfo: ((VideoClipInfo) -> Unit)? = null,
         onFrameRendered: ((ScrubFrameResult) -> Unit)? = null
     )

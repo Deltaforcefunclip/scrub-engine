@@ -979,7 +979,8 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeMarkNeedsResync(JNIEnv*, jo
 
 JNIEXPORT jboolean JNICALL
 Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
-    JNIEnv* env, jobject, jlong handle, jlong targetUs, jint mode, jlong serial, jboolean forceFlush, jlongArray outStats) {
+    JNIEnv* env, jobject, jlong handle, jlong targetUs, jint mode, jint direction,
+    jlong serial, jboolean forceFlush, jlongArray outStats) {
     auto* eng = reinterpret_cast<NativeScrubEngine*>(handle);
     if (!eng || !eng->codec || !eng->extractor || !eng->window) return JNI_FALSE;
     if (eng->latestSerial.load(std::memory_order_acquire) != serial) return JNI_FALSE;
@@ -1020,6 +1021,7 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
     }
 
     const bool reverseTarget =
+        direction < 0 ||
         (eng->lastPtsUs >= 0 && targetUs < eng->lastPtsUs) ||
         (eng->scrubForwardSeekPending && eng->scrubForwardSeekTargetUs >= 0 &&
          targetUs < eng->scrubForwardSeekTargetUs);
@@ -1055,6 +1057,8 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
     // useful, but a superseded request must never present.
     const bool reverseCacheMiss = reverseTarget;
     if (reverseCacheMiss) {
+        LOGI("SCRUB_REVERSE_DIRECTION targetUs=%lld mode=%d direction=%d lastPtsUs=%lld",
+             (long long)targetUs, (int)mode, direction, (long long)eng->lastPtsUs);
         AMediaExtractor_seekTo(eng->extractor, targetUs, AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC);
         AMediaCodec_flush(eng->codec);
         eng->inputEos = false;
@@ -1245,7 +1249,8 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
             eng->latestSerial.load(std::memory_order_acquire) == serial;
         int64_t cachedRenderPts = -1;
         ok = decoded && requestStillCurrent &&
-            eng->renderCachedFrame(targetUs, mode == MODE_SETTLE_EXACT, &cachedRenderPts);
+            eng->renderCachedFrame(targetUs, mode == MODE_SETTLE_EXACT,
+                                   &cachedRenderPts, reverseTarget);
         if (ok) {
             pts = cachedRenderPts;
             eng->lastPtsUs = cachedRenderPts;

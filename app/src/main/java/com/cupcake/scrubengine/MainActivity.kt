@@ -82,6 +82,7 @@ class MainActivity : AppCompatActivity() {
     private var playheadMs: Long = 0L
     private var lastScrubTimelineMs: Long = 0L
     private var latestScrubTimelineTargetMs = Long.MIN_VALUE
+    private var lastScrubDirection = 0
     private var forcedMode: ScrubMode? = null // null = Auto
     private var tallScrubArea = false
     private var splitCount = 0
@@ -882,11 +883,13 @@ class MainActivity : AppCompatActivity() {
             .coerceIn(pl.clip.sourceInMs, pl.clip.sourceOutMs)
 
         latestScrubTimelineTargetMs = targetTimelineMs
-        val dir = when {
+        val measuredDir = when {
             targetTimelineMs > lastScrubTimelineMs + 1L -> 1
             targetTimelineMs < lastScrubTimelineMs - 1L -> -1
             else -> 0
         }
+        if (measuredDir != 0) lastScrubDirection = measuredDir
+        val dir = if (mode == ScrubMode.SETTLE_EXACT && measuredDir == 0) lastScrubDirection else measuredDir
         lastScrubTimelineMs = targetTimelineMs
 
         eng.scrubClip(
@@ -897,6 +900,7 @@ class MainActivity : AppCompatActivity() {
             sourceOffsetMs = sourceMs,
             timelinePosMs = targetTimelineMs,
             mode = mode,
+            direction = dir,
             onClipInfo = { info -> applyClipInfoUpdate(pl.clip.sourceKey, info) },
             onFrameRendered = { res ->
                 handleScrubResult(res, if (recordDiag) null else "INTERNAL", dir, pl.clip.displayName)
@@ -2839,7 +2843,10 @@ stage("Main callback wait", pipelineSnap.map { it.callbackWaitMs })
             if (!scroller.isFinished) scroller.abortAnimation()
             // Read the settled OverScroller coordinate after abort/finish so
             // the final exact request cannot lag one animation tick behind.
-            playheadMs = (scroller.currX / pxPerMs).coerceIn(0f, totalDurationMs.toFloat())
+            // Use the predicted release endpoint, not currX after abort/finish.
+            // This keeps the final request on the same monotonic trajectory.
+            playheadMs = (flingFinalX / pxPerMs).coerceIn(0f, totalDurationMs.toFloat())
+            lastFlingDisplayX = flingFinalX
             isFlinging = false
             val finalMs = playheadMs.toLong().coerceIn(0L, totalDurationMs)
             lastEmittedMs = finalMs
@@ -2887,7 +2894,7 @@ stage("Main callback wait", pipelineSnap.map { it.callbackWaitMs })
             ) return
 
             lastLandingPreviewAtMs = now
-            val candidateMs = (scroller.currX / pxPerMs)
+            val candidateMs = (lastFlingDisplayX / pxPerMs)
                 .roundToLong().coerceIn(0L, totalDurationMs)
             if (candidateMs != lastEmittedMs) {
                 emitScrub(candidateMs, ScrubMode.FAST_SWIPE)
