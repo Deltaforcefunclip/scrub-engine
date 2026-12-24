@@ -81,6 +81,7 @@ class MainActivity : AppCompatActivity() {
 
     private var playheadMs: Long = 0L
     private var lastScrubTimelineMs: Long = 0L
+    private var latestScrubTimelineTargetMs = Long.MIN_VALUE
     private var forcedMode: ScrubMode? = null // null = Auto
     private var tallScrubArea = false
     private var splitCount = 0
@@ -879,6 +880,7 @@ class MainActivity : AppCompatActivity() {
         val sourceMs = (pl.clip.sourceInMs + (targetTimelineMs - pl.timelineStartMs))
             .coerceIn(pl.clip.sourceInMs, pl.clip.sourceOutMs)
 
+        latestScrubTimelineTargetMs = targetTimelineMs
         val dir = when {
             targetTimelineMs > lastScrubTimelineMs + 1L -> 1
             targetTimelineMs < lastScrubTimelineMs - 1L -> -1
@@ -934,10 +936,13 @@ class MainActivity : AppCompatActivity() {
     ) {
         if (res.aborted) return
 
+        val isLatestScrubResult = res.timelinePosMs == latestScrubTimelineTargetMs
         val pl = placements().firstOrNull { it.clip.id == res.clipSegmentId }
             ?: findPlacement(if (res.timelinePosMs >= 0L) res.timelinePosMs else playheadMs)
 
-        if (pl != null && !timelineView.isUserActive && res.renderedPtsMs >= 0L) {
+        // A decoder request can finish just after a newer reverse/forward request.
+        // Keep its diagnostic sample, but never let its stale frame move the UI.
+        if (isLatestScrubResult && pl != null && !timelineView.isUserActive && res.renderedPtsMs >= 0L) {
             val mapped = (pl.timelineStartMs + (res.renderedPtsMs - pl.clip.sourceInMs))
                 .coerceIn(pl.timelineStartMs, pl.timelineEndMs)
             playheadMs = mapped
@@ -950,7 +955,7 @@ class MainActivity : AppCompatActivity() {
         }
         // Sync audio only after the exact landing frame has completed. This
         // prevents audio seeks from racing the active scrub/flick decoder work.
-        if (res.mode == ScrubMode.SETTLE_EXACT && res.success &&
+        if (isLatestScrubResult && res.mode == ScrubMode.SETTLE_EXACT && res.success &&
             !isPlaying && !timelineView.isUserActive
         ) {
             scheduleAudioSync(60L)
@@ -2625,6 +2630,8 @@ stage("Main callback wait", pipelineSnap.map { it.callbackWaitMs })
         private var flingCrossedCount = 0
         private var lastLandingPreviewAtMs = 0L
         private var flingStartedAtMs = 0L
+        private var flingDirection = 0
+        private var lastFlingDisplayX = 0
         private var estimatedFlingDurationMs = 0L
 
         private var trimClipId: String? = null
@@ -2677,7 +2684,15 @@ stage("Main callback wait", pipelineSnap.map { it.callbackWaitMs })
                     finishFling()
                     return
                 }
-                val newPos = (scroller.currX / pxPerMs).coerceIn(0f, totalDurationMs.toFloat())
+                val rawX = scroller.currX
+                // Guard the visual trajectory against a one-frame coordinate reversal.
+                val displayX = when {
+                    flingDirection < 0 -> minOf(rawX, lastFlingDisplayX)
+                    flingDirection > 0 -> maxOf(rawX, lastFlingDisplayX)
+                    else -> rawX
+                }
+                lastFlingDisplayX = displayX
+                val newPos = (displayX / pxPerMs).coerceIn(0f, totalDurationMs.toFloat())
                 playheadMs = newPos
                 val speedDp = abs(scroller.currVelocity) / density
                 smoothSpeedDp = speedDp
@@ -3027,6 +3042,8 @@ stage("Main callback wait", pipelineSnap.map { it.callbackWaitMs })
                             scroller.fling(startX, 0, (-vx).roundToInt(), 0, 0, maxScrollPx(), 0, 0)
                             flingStartX = startX
                             flingFinalX = scroller.finalX
+                            flingDirection = when { flingFinalX > flingStartX -> 1; flingFinalX < flingStartX -> -1; else -> 0 }
+                            lastFlingDisplayX = startX
                             flingStartedAtMs = android.os.SystemClock.uptimeMillis()
                             // Estimate the real deceleration window from total travel
                             // and release velocity (average speed is roughly half
