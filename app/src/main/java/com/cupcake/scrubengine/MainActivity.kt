@@ -2507,14 +2507,15 @@ stage("Main callback wait", pipelineSnap.map { it.callbackWaitMs })
                 sb.appendLine("  Belum ada sesi pause/resume yang tercatat.")
             } else {
                 pauseSnap.forEachIndexed { index, event ->
-                    val pauseMs = if (event.playTapNs > 0L) (event.playTapNs - event.pauseNs) / 1_000_000.0 else -1.0
+                    val pauseMs = if (event.resumeNs > 0L) (event.resumeNs - event.pauseNs) / 1_000_000.0 else -1.0
+                    val tapWaitMs = if (event.playTapNs > 0L) (event.playTapNs - event.pauseNs) / 1_000_000.0 else -1.0
                     val audioWaitMs = if (event.audioReadyNs > 0L && event.playTapNs > 0L) (event.audioReadyNs - event.playTapNs) / 1_000_000.0 else -1.0
                     val requestWaitMs = if (event.firstRequestNs > 0L && event.resumeNs > 0L) (event.firstRequestNs - event.resumeNs) / 1_000_000.0 else -1.0
                     val nativeWaitMs = if (event.nativeCallbackNs > 0L && event.firstRequestNs > 0L) (event.nativeCallbackNs - event.firstRequestNs) / 1_000_000.0 else -1.0
                     val presentWaitMs = if (event.firstPresentedNs > 0L && event.nativeCallbackNs > 0L) (event.firstPresentedNs - event.nativeCallbackNs) / 1_000_000.0 else -1.0
                     val firstFrameMs = if (event.firstFrameNs > 0L && event.resumeNs > 0L) (event.firstFrameNs - event.resumeNs) / 1_000_000.0 else -1.0
                     sb.appendLine("  Sesi ${index + 1}: pauseDuration=${if (pauseMs >= 0) "%.1fms".format(pauseMs) else "belum resume"} firstFrameAfterResume=${if (firstFrameMs >= 0) "%.1fms".format(firstFrameMs) else "belum ada frame"}")
-                    sb.appendLine("    Stages: audioReadyFromTap=${"%.1f".format(audioWaitMs)}ms firstRequestAfterAudioReady=${"%.1f".format(requestWaitMs)}ms nativeCallback=${"%.1f".format(nativeWaitMs)}ms presentAfterCallback=${"%.1f".format(presentWaitMs)}ms")
+                    sb.appendLine("    Stages: playTapAfterPause=${"%.1f".format(tapWaitMs)}ms audioReadyFromTap=${"%.1f".format(audioWaitMs)}ms firstRequestAfterAudioReady=${"%.1f".format(requestWaitMs)}ms nativeCallback=${"%.1f".format(nativeWaitMs)}ms presentAfterCallback=${"%.1f".format(presentWaitMs)}ms")
                      if (event.firstFrameNs > 0L) {
                          sb.appendLine("    First frame: queue=${"%.1f".format(event.firstQueueMs)}ms native=${"%.1f".format(event.firstNativeWallMs)}ms callback=${"%.1f".format(event.firstCallbackWaitMs)}ms")
                          sb.appendLine("    Decoder: inputWait=${"%.1f".format(event.firstInputWaitMs)}ms outputWait=${"%.1f".format(event.firstOutputWaitMs)}ms release=${"%.1f".format(event.firstReleaseMs)}ms render=${"%.1f".format(event.firstRenderMs)}ms")
