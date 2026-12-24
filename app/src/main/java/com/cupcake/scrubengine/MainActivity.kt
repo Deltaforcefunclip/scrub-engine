@@ -96,7 +96,11 @@ class MainActivity : AppCompatActivity() {
     private val diagnostics = DiagnosticLogger()
 
     // Playback & frame hold
-    private val playbackAudio by lazy { PlaybackAudioController(applicationContext) }
+    private val playbackAudio by lazy {
+        PlaybackAudioController(applicationContext) { message ->
+            diagnostics.recordInfo("AUDIO_CLOCK", message)
+        }
+    }
     private val audioSyncRunnable = Runnable {
         if (isPlaying) return@Runnable
         val active = findPlacement(playheadMs) ?: return@Runnable
@@ -111,6 +115,15 @@ class MainActivity : AppCompatActivity() {
     private var lastPlayStepWallMs = 0L
     private var lastPlaybackUiUpdateWallMs = 0L
     private var lastPlaybackSourcePtsMs = -1L
+    private var playbackFrameDoneNs = 0L
+    private var playbackGateRemainingAtDoneMs = 0L
+    private var playbackSchedulerSampleCount = 0
+    private var playbackGateWaitTotalMs = 0.0
+    private var playbackGateWaitMaxMs = 0.0
+    private var playbackVsyncWaitTotalMs = 0.0
+    private var playbackVsyncWaitMaxMs = 0.0
+    private var playbackImmediateRequests = 0
+    private var playbackVsyncRequests = 0
     @Volatile private var playbackRequestInFlight = false
     private var playbackRetryPending = false
     // The first video frame after audio-ready is the resume anchor. Do not wait
@@ -122,9 +135,17 @@ class MainActivity : AppCompatActivity() {
         object : Choreographer.FrameCallback {
             override fun doFrame(frameTimeNs: Long) {
                 if (!isPlaying) return
-                if (!playbackRequestInFlight && !playbackRetryPending &&
-                    (playbackFirstFramePending || isPlaybackFrameDueFromAudioClock())) {
-                    playbackFirstFramePending = false
+                val dueNow = playbackFirstFramePending || isPlaybackFrameDueFromAudioClock()
+                if (!playbackRequestInFlight && !playbackRetryPending && dueNow) {
+                    if (playbackFirstFramePending) {
+                        playbackFirstFramePending = false
+                    } else if (playbackFrameDoneNs > 0L) {
+                        val elapsedMs = (System.nanoTime() - playbackFrameDoneNs) / 1_000_000.0
+                        val gateWaitMs = minOf(elapsedMs, playbackGateRemainingAtDoneMs.toDouble())
+                        val vsyncWaitMs = (elapsedMs - gateWaitMs).coerceAtLeast(0.0)
+                        recordPlaybackSchedulerSample(gateWaitMs, vsyncWaitMs, immediate = false)
+                        playbackFrameDoneNs = 0L
+                    }
                     runNextPlayFrame()
                 }
                 if (isPlaying) Choreographer.getInstance().postFrameCallback(this)
@@ -1413,15 +1434,50 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 lastPlayStepWallMs = SystemClock.elapsedRealtime()
+                val completedNs = System.nanoTime()
+                val audioNowMs = playbackAudio.clockPositionMs()
+                val nextPtsMs = lastPlaybackSourcePtsMs + PLAYBACK_FRAME_INTERVAL_MS
+                val remainingMs = if (audioNowMs >= 0L) {
+                    (nextPtsMs - PLAYBACK_AUDIO_EARLY_TOLERANCE_MS - audioNowMs).coerceAtLeast(0L)
+                } else 0L
+                playbackFrameDoneNs = completedNs
+                playbackGateRemainingAtDoneMs = remainingMs
                 // Re-check the audio deadline immediately after the completed frame.
                 // This avoids losing up to one display-vsync when the decoder finishes
                 // just before the next audio presentation slot. The audio clock remains
                 // the gate, so this does not turn playback into an unpaced decode loop.
                 if (isPlaying && isPlaybackFrameDueFromAudioClock()) {
+                    recordPlaybackSchedulerSample(0.0, 0.0, immediate = true)
+                    playbackFrameDoneNs = 0L
                     runNextPlayFrame()
                 }
             }
         )
+    }
+
+    private fun recordPlaybackSchedulerSample(gateWaitMs: Double, vsyncWaitMs: Double, immediate: Boolean) {
+        playbackSchedulerSampleCount++
+        playbackGateWaitTotalMs += gateWaitMs
+        playbackGateWaitMaxMs = maxOf(playbackGateWaitMaxMs, gateWaitMs)
+        playbackVsyncWaitTotalMs += vsyncWaitMs
+        playbackVsyncWaitMaxMs = maxOf(playbackVsyncWaitMaxMs, vsyncWaitMs)
+        if (immediate) playbackImmediateRequests++ else playbackVsyncRequests++
+        if (playbackSchedulerSampleCount >= 30) {
+            val n = playbackSchedulerSampleCount.toDouble()
+            diagnostics.recordInfo(
+                "PLAY_SCHEDULER",
+                "samples=$playbackSchedulerSampleCount gateAvg=${"%.1f".format(playbackGateWaitTotalMs / n)}ms " +
+                    "gateMax=${"%.1f".format(playbackGateWaitMaxMs)}ms vsyncAvg=${"%.1f".format(playbackVsyncWaitTotalMs / n)}ms " +
+                    "vsyncMax=${"%.1f".format(playbackVsyncWaitMaxMs)}ms immediate=$playbackImmediateRequests choreographer=$playbackVsyncRequests"
+            )
+            playbackSchedulerSampleCount = 0
+            playbackGateWaitTotalMs = 0.0
+            playbackGateWaitMaxMs = 0.0
+            playbackVsyncWaitTotalMs = 0.0
+            playbackVsyncWaitMaxMs = 0.0
+            playbackImmediateRequests = 0
+            playbackVsyncRequests = 0
+        }
     }
 
     private fun scheduleAudioSync(delayMs: Long = 80L) {
