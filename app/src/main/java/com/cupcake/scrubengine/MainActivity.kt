@@ -3393,7 +3393,7 @@ stage("Main callback wait", pipelineSnap.map { it.callbackWaitMs })
     }
     private companion object {
         const val PLAYBACK_FRAME_INTERVAL_MS = 33L
-        const val PLAYBACK_AUDIO_EARLY_TOLERANCE_MS = 7L
+        const val PLAYBACK_AUDIO_EARLY_TOLERANCE_MS = 15L
     }
 
 }
