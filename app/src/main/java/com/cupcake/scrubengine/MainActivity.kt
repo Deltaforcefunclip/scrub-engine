@@ -2591,18 +2591,19 @@ stage("Main callback wait", pipelineSnap.map { it.callbackWaitMs })
         private var lastTouchX = 0f
         private var smoothSpeedDp = 0f
 
-        // A fast flick uses sparse previews early, then denser samples near
-        // landing. All previews stay on the bounded FAST path so they keep the
-        // decoder cursor warm; SETTLE_EXACT alone resolves the final frame.
+        // Keep early flick previews sparse. During the final 1.5 seconds of
+        // real fling time, switch to time-based sampling and tighten the cadence
+        // again in the final second. All previews remain on FAST_SWIPE;
+        // SETTLE_EXACT alone resolves the final frame.
         private val flingPreviewFractions = floatArrayOf(
-            0.10f, 0.30f, 0.52f, 0.68f,
-            0.78f, 0.86f, 0.92f, 0.96f, 0.98f, 0.99f, 0.995f
+            0.10f, 0.30f, 0.52f, 0.68f
         )
         private var flingStartX = 0
         private var flingFinalX = 0
         private var nextFlingPreviewIndex = 0
         private var flingPreviewCount = 0
         private var flingCrossedCount = 0
+        private var lastLandingPreviewAtMs = 0L
 
         private var trimClipId: String? = null
         private var trimSide: Int = 0 // -1 left, +1 right
@@ -2665,6 +2666,7 @@ stage("Main callback wait", pipelineSnap.map { it.callbackWaitMs })
                     (travelled.toFloat() / totalDistance.toFloat()).coerceIn(0f, 1f)
                 } else 1f
                 emitFlingPreview(progress, mode)
+                emitLandingTailPreview()
                 invalidate()
 
                 val atEdge = scroller.currX <= 0 || scroller.currX >= maxScrollPx()
@@ -2788,6 +2790,7 @@ stage("Main callback wait", pipelineSnap.map { it.callbackWaitMs })
             onScrubEnd?.invoke(finalMs)
             Log.i("CupcakeFling", "FLING_PREVIEW direction=${if (flingFinalX >= flingStartX) "FORWARD" else "BACKWARD"} emitted=$flingPreviewCount crossed=$flingCrossedCount candidates=${flingPreviewFractions.size} finalMs=$finalMs")
             nextFlingPreviewIndex = 0
+            lastLandingPreviewAtMs = 0L
         }
 
         private fun emitFlingPreview(progress: Float, mode: ScrubMode) {
@@ -2800,18 +2803,36 @@ stage("Main callback wait", pipelineSnap.map { it.callbackWaitMs })
             }
             if (selectedIndex < 0) return
 
-            // If a display tick crossed several thresholds, keep only the
-            // latest one. This prevents burst requests and preserves latest-wins.
+            // Sparse position-based samples are used only in the early fling.
             val fraction = flingPreviewFractions[selectedIndex]
             val candidateX = flingStartX +
                 ((flingFinalX - flingStartX) * fraction).roundToInt()
             val candidateMs = (candidateX / pxPerMs)
                 .roundToLong().coerceIn(0L, totalDurationMs)
             if (candidateMs != lastEmittedMs) {
-                // Keep the bounded FAST_SWIPE decoder path warm through the
-                // landing tail. SLOW/NORMAL can flush on each cache miss and
-                // stall while chasing the predicted position. The exact final
-                // request in finishFling() remains responsible for frame accuracy.
+                emitScrub(candidateMs, ScrubMode.FAST_SWIPE)
+                flingPreviewCount++
+            }
+        }
+
+        private fun emitLandingTailPreview() {
+            val remainingMs = (scroller.duration - scroller.timePassed()).coerceAtLeast(0)
+            if (remainingMs > 1_500) return
+
+            val now = android.os.SystemClock.uptimeMillis()
+            val intervalMs = when {
+                remainingMs <= 500 -> 50L
+                remainingMs <= 1_000 -> 66L
+                else -> 100L
+            }
+            if (lastLandingPreviewAtMs != 0L &&
+                now - lastLandingPreviewAtMs < intervalMs
+            ) return
+
+            lastLandingPreviewAtMs = now
+            val candidateMs = (scroller.currX / pxPerMs)
+                .roundToLong().coerceIn(0L, totalDurationMs)
+            if (candidateMs != lastEmittedMs) {
                 emitScrub(candidateMs, ScrubMode.FAST_SWIPE)
                 flingPreviewCount++
             }
