@@ -1611,10 +1611,11 @@ stats[19] = eng->diagInputStatus;
             }
         }
 
+        bool hadReadyFrame = false;
         if (!prepareOnly) {
-        // Present only a frame fully copied into the dedicated ready queue.
+            // Present only a frame fully copied into the dedicated ready queue.
             int64_t presentedPts = -1;
-            const bool hadReadyFrame = eng->presentPlaybackReadyFrame(&presentedPts);
+            hadReadyFrame = eng->presentPlaybackReadyFrame(&presentedPts);
             if (hadReadyFrame) {
                 pts = presentedPts;
                 eng->lastPtsUs = presentedPts;
