@@ -104,6 +104,7 @@ class MainActivity : AppCompatActivity() {
         playbackAudio.syncPaused(active.clip.sourceKey, active.clip.uri, sourceMs)
     }
     @Volatile private var isPlaying = false
+    private var playbackStartPending = false
     private var playbackPendingRetries = 0
     private var holdDirection = 0
     private var lastPlayStepWallMs = 0L
@@ -1148,8 +1149,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun togglePlayback() {
-        if (isPlaying) {
-            diagnostics.recordPlaybackPause(System.nanoTime())
+        if (isPlaying || playbackStartPending) {
+            if (isPlaying) diagnostics.recordPlaybackPause(System.nanoTime())
             stopPlayback()
             scheduleAudioSync(80L)
             return
@@ -1169,10 +1170,25 @@ class MainActivity : AppCompatActivity() {
             timelineView.setPlayheadMs(0L)
             updateTimecode(0L)
         }
+        val active = findPlacement(playheadMs) ?: return
+        val sourceMs = (active.clip.sourceInMs + (playheadMs - active.timelineStartMs))
+            .coerceIn(active.clip.sourceInMs, active.clip.sourceOutMs)
+        playbackStartPending = true
+        btnPlay.setIconType(IconView.Type.PAUSE)
+        playbackAudio.play(active.clip.sourceKey, active.clip.uri, sourceMs) {
+            handler.post {
+                if (!playbackStartPending) return@post
+                playbackStartPending = false
+                beginPlaybackAfterAudioReady()
+            }
+        }
+    }
+
+    private fun beginPlaybackAfterAudioReady() {
+        if (isFinishing || isDestroyed || isPlaying) return
         diagnostics.recordPlaybackResume(System.nanoTime())
         playbackPendingRetries = 0
         isPlaying = true
-        btnPlay.setIconType(IconView.Type.PAUSE)
         lastPlayStepWallMs = SystemClock.elapsedRealtime()
         nextPlaybackFrameDeadlineNs = 0L
         playbackRequestInFlight = false
@@ -1181,10 +1197,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun stopPlayback() {
+        playbackStartPending = false
         engine?.cancelInFlightFrame()
         playbackPendingRetries = 0
         playbackAudio.pause()
-        if (!isPlaying) return
+        if (!isPlaying) {
+            btnPlay.setIconType(IconView.Type.PLAY)
+            return
+        }
         isPlaying = false
         Choreographer.getInstance().removeFrameCallback(playbackFrameCallback)
         handler.removeCallbacks(playRunnable)
@@ -1219,7 +1239,6 @@ class MainActivity : AppCompatActivity() {
         playbackRequestInFlight = true
         diagnostics.recordPlayRequest(System.nanoTime())
 
-        playbackAudio.play(activePl.clip.sourceKey, activePl.clip.uri, fallbackSourceMs)
         val stepStartWall = SystemClock.elapsedRealtime()
 
         diagnostics.tracePlayStepRequest()

@@ -666,13 +666,17 @@ public:
         frameCache.push_back({ptsUs, tex, cacheWidth, cacheHeight});
     }
 
-    bool renderCachedFrame(int64_t targetUs, bool exact, int64_t* outPtsUs) {
+    bool renderCachedFrame(int64_t targetUs, bool exact, int64_t* outPtsUs,
+                           bool preferBefore = false) {
         verifyGlOwner("renderCachedFrame");
         if (frameCache.empty()) return false;
         int bestIdx = -1;
         int64_t bestDiff = INT64_MAX;
         for (int i = 0; i < (int)frameCache.size(); ++i) {
-            int64_t d = std::llabs(frameCache[i].ptsUs - targetUs);
+            const int64_t framePts = frameCache[i].ptsUs;
+            if (preferBefore && framePts > targetUs) continue;
+            int64_t d = preferBefore ? (targetUs - framePts)
+                                     : std::llabs(framePts - targetUs);
             if (d < bestDiff) {
                 bestDiff = d;
                 bestIdx = i;
@@ -1016,12 +1020,14 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
     }
 
     const bool reverseTarget =
-        eng->lastPtsUs >= 0 && targetUs < eng->lastPtsUs - eng->frameDeltaUs;
+        (eng->lastPtsUs >= 0 && targetUs < eng->lastPtsUs) ||
+        (eng->scrubForwardSeekPending && eng->scrubForwardSeekTargetUs >= 0 &&
+         targetUs < eng->scrubForwardSeekTargetUs);
     int64_t cachedPts = -1;
     // A cached source-PTS frame remains valid even when the caller requests a
     // decoder flush; reverse drag should not throw away a usable texture.
     if ((!forceFlush || reverseTarget) &&
-        eng->renderCachedFrame(targetUs, mode == MODE_SETTLE_EXACT, &cachedPts)) {
+        eng->renderCachedFrame(targetUs, mode == MODE_SETTLE_EXACT, &cachedPts, reverseTarget)) {
         // The cache frame is now the visible playhead position. The decoder
         // cursor may still point at an older playback/GOP position, so record
         // the displayed PTS and defer one decoder resync until PLAY_FRAME.
@@ -1091,7 +1097,7 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
             eng->latestSerial.load(std::memory_order_acquire) == serial;
         int64_t renderedPts = -1;
         const bool presented = reachedTarget && requestStillCurrent &&
-            eng->renderCachedFrame(targetUs, true, &renderedPts);
+            eng->renderCachedFrame(targetUs, true, &renderedPts, true);
         if (presented) {
             eng->lastPtsUs = renderedPts;
             eng->resumeNeedsResync = false;
@@ -1217,7 +1223,9 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
         // into a failed preview. Present the newest frame decoded in this
         // slice instead; SETTLE_EXACT remains responsible for the true landing.
         ok = decodedFrames > 0 && requestStillCurrent &&
-            eng->renderCachedFrame(pts, true, &cachedRenderPts);
+            (reverseTarget
+                ? eng->renderCachedFrame(targetUs, false, &cachedRenderPts, true)
+                : eng->renderCachedFrame(pts, true, &cachedRenderPts));
         if (ok) {
             pts = cachedRenderPts;
             eng->lastPtsUs = cachedRenderPts;
