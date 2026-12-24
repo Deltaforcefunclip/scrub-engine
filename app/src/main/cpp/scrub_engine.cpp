@@ -481,6 +481,9 @@ public:
         videoTrackIndex = -1;
         lastPtsUs = -1;
         lastManualStepDirection = 0;
+        reverseRefillPending = false;
+        reverseRefillCursorUs = -1;
+        reverseRefillLastCallUs = 0;
         playbackHasHiddenFrame = false;
         inputEos = false;
         outputEos = false;
