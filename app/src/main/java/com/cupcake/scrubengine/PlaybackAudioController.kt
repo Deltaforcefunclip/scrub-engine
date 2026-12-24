@@ -26,6 +26,8 @@ internal class PlaybackAudioController(
     private var seekTargetSourceMs = -1L
     private var lastSyncedSourceMs = -1L
     private var seekInFlight = false
+    private var seekCorrectionAttempts = 0
+    private var audioStartBaselineMs = -1L
     private var pendingStartCallback: (() -> Unit)? = null
     private var audioStartRequestedAtMs = 0L
     private var audioStartTargetMs = 0L
@@ -49,7 +51,8 @@ internal class PlaybackAudioController(
             if (!prepared || current == null) { notifyPlaybackReady(); return }
             val now = SystemClock.elapsedRealtime()
             val position = try { current.currentPosition.toLong() } catch (_: Exception) { -1L }
-            val advanced = position >= audioStartTargetMs + AUDIO_PROGRESS_CONFIRM_MS
+            val advanced = audioStartBaselineMs >= 0L &&
+                position >= audioStartBaselineMs + AUDIO_PROGRESS_CONFIRM_MS
             val timedOut = now - audioStartRequestedAtMs >= AUDIO_START_TIMEOUT_MS
             audioStartPolls++
             if (advanced || timedOut) {
@@ -230,6 +233,7 @@ internal class PlaybackAudioController(
                 try {
                     val target = pendingSourceMs.coerceAtLeast(0L)
                     seekTargetSourceMs = target
+                    seekCorrectionAttempts = 0
                     seekInFlight = true
                     ready.seekTo(target.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
                     diagnostic("AUDIO_SEEK_REQUEST key=" + key + " target=" + target + "ms reason=prepared")
@@ -243,8 +247,27 @@ internal class PlaybackAudioController(
                 seekInFlight = false
                 lastSyncedSourceMs = seekTargetSourceMs
                 val position = try { completed.currentPosition.toLong() } catch (_: Exception) { -1L }
-                diagnostic("AUDIO_SEEK_COMPLETE target=" + lastSyncedSourceMs + "ms position=" +
-                    position + "ms shouldPlay=" + shouldPlay)
+                val target = lastSyncedSourceMs.coerceAtLeast(0L)
+                val seekErrorMs = if (position >= 0L) target - position else 0L
+                // Some devices report seek completion while still exposing an older position.
+                // Retry once when audio is substantially behind before releasing video.
+                if (shouldPlay && position >= 0L &&
+                    seekErrorMs > AUDIO_SEEK_CORRECTION_THRESHOLD_MS &&
+                    seekCorrectionAttempts < AUDIO_SEEK_CORRECTION_MAX_ATTEMPTS) {
+                    seekCorrectionAttempts++
+                    seekInFlight = true
+                    diagnostic("AUDIO_SEEK_CORRECT attempt=" + seekCorrectionAttempts +
+                        " target=" + target + "ms position=" + position +
+                        "ms lag=" + seekErrorMs + "ms")
+                    try {
+                        completed.seekTo(target.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+                        return@setOnSeekCompleteListener
+                    } catch (_: IllegalStateException) {
+                        seekInFlight = false
+                    }
+                }
+                diagnostic("AUDIO_SEEK_COMPLETE target=" + target + "ms position=" +
+                    position + "ms error=" + seekErrorMs + "ms shouldPlay=" + shouldPlay)
                 if (shouldPlay) {
                     if (completed.isPlaying) {
                         diagnostic("AUDIO_RESYNC_COMPLETE target=" + lastSyncedSourceMs +
@@ -272,19 +295,20 @@ internal class PlaybackAudioController(
     private fun startAudioAndWaitForProgress(key: String, current: MediaPlayer) {
         try {
             if (!current.isPlaying) current.start()
-            audioClockBasePositionMs = current.currentPosition.toLong().coerceAtLeast(0L)
+            val startPosition = current.currentPosition.toLong().coerceAtLeast(0L)
+            audioStartBaselineMs = startPosition
+            audioClockBasePositionMs = startPosition
             audioClockBaseNs = SystemClock.elapsedRealtimeNanos()
             lastClockDiagnosticWallMs = 0L
             audioStartTargetMs = seekTargetSourceMs.coerceAtLeast(0L)
             audioStartRequestedAtMs = SystemClock.elapsedRealtime()
             audioStartPolls = 0
             diagnostic("AUDIO_START_REQUEST key=" + key + " target=" + audioStartTargetMs +
-                "ms position=" + current.currentPosition + "ms")
-            // MediaPlayer.start() is the audio clock hand-off. Waiting for
-            // currentPosition to advance by 120ms makes video visibly trail
-            // audio, and currentPosition updates are coarse/device-dependent.
+                "ms position=" + startPosition + "ms seekError=" +
+                (audioStartTargetMs - startPosition) + "ms")
+            // Confirm a small amount of real audio-clock progress before video starts.
             handler.removeCallbacks(audioStartPoll)
-            notifyPlaybackReady()
+            handler.postDelayed(audioStartPoll, AUDIO_POLL_INTERVAL_MS)
         } catch (e: IllegalStateException) {
             Log.w(TAG, "AUDIO_START_AFTER_SEEK_FAILED key=" + key, e)
             diagnostic("AUDIO_START_FAILED key=" + key + " reason=" + e.message)
@@ -359,8 +383,10 @@ internal class PlaybackAudioController(
 
     private companion object {
         const val TAG = "CupcakePlaybackAudio"
-        const val AUDIO_PROGRESS_CONFIRM_MS = 0L
-        const val AUDIO_START_TIMEOUT_MS = 0L
+        const val AUDIO_PROGRESS_CONFIRM_MS = 35L
+        const val AUDIO_START_TIMEOUT_MS = 240L
+        const val AUDIO_SEEK_CORRECTION_THRESHOLD_MS = 120L
+        const val AUDIO_SEEK_CORRECTION_MAX_ATTEMPTS = 1
         const val AUDIO_POLL_INTERVAL_MS = 25L
         const val AUDIO_DRIFT_CHECK_INTERVAL_MS = 500L
         const val AUDIO_REUSE_POSITION_TOLERANCE_MS = 45L
