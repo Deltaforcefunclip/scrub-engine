@@ -113,12 +113,18 @@ class MainActivity : AppCompatActivity() {
     private var lastPlaybackSourcePtsMs = -1L
     @Volatile private var playbackRequestInFlight = false
     private var playbackRetryPending = false
+    // The first video frame after audio-ready is the resume anchor. Do not wait
+    // for MediaPlayer.currentPosition to cross the next 30fps slot: on some
+    // devices that clock is temporarily stale after start(), delaying the
+    // first request by hundreds or thousands of milliseconds.
+    private var playbackFirstFramePending = false
     private val playbackFrameCallback: Choreographer.FrameCallback =
         object : Choreographer.FrameCallback {
             override fun doFrame(frameTimeNs: Long) {
                 if (!isPlaying) return
                 if (!playbackRequestInFlight && !playbackRetryPending &&
-                    isPlaybackFrameDueFromAudioClock()) {
+                    (playbackFirstFramePending || isPlaybackFrameDueFromAudioClock())) {
+                    playbackFirstFramePending = false
                     runNextPlayFrame()
                 }
                 if (isPlaying) Choreographer.getInstance().postFrameCallback(this)
@@ -1212,6 +1218,7 @@ class MainActivity : AppCompatActivity() {
         lastPlayStepWallMs = SystemClock.elapsedRealtime()
         playbackRequestInFlight = false
         playbackRetryPending = false
+        playbackFirstFramePending = true
         Choreographer.getInstance().postFrameCallback(playbackFrameCallback)
     }
 
@@ -1230,6 +1237,7 @@ class MainActivity : AppCompatActivity() {
         lastPlaybackSourcePtsMs = -1L
         playbackRequestInFlight = false
         playbackRetryPending = false
+        playbackFirstFramePending = false
         btnPlay.setIconType(IconView.Type.PLAY)
     }
 
