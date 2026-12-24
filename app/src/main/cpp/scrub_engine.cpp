@@ -1093,17 +1093,24 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
         return presented ? JNI_TRUE : JNI_FALSE;
     }
 
+    const bool decoderNearForwardTarget =
+        eng->lastPtsUs >= 0 &&
+        std::llabs(targetUs - eng->lastPtsUs) <= 1500000;
     const bool forwardSeekProgressed =
         mode == MODE_FAST_SWIPE &&
         eng->scrubForwardSeekPending &&
         nowUs() - eng->scrubForwardSeekLastCallUs <= 250000 &&
         targetUs >= eng->scrubForwardSeekTargetUs &&
+        decoderNearForwardTarget &&
         (eng->diagQueuedBuffers > eng->scrubForwardQueuedAtLastCall ||
          eng->diagDequeuedBuffers > eng->scrubForwardDequeuedAtLastCall);
     const bool continueForwardSeek = forwardSeekProgressed && !reverseTarget;
+    // Reposition when the decoder cursor drifts far from a forward flick
+    // target. A reverse cache miss must also seek back to the preceding sync
+    // frame; decoding forward from the old cursor cannot reach that target.
     bool doFlush = !continueForwardSeek &&
-        (forceFlush || eng->needsResync || (eng->lastPtsUs >= 0 &&
-         targetUs - eng->lastPtsUs > 1500000));
+        (forceFlush || eng->needsResync || reverseTarget ||
+         (eng->lastPtsUs >= 0 && targetUs - eng->lastPtsUs > 1500000));
     if (doFlush) {
         AMediaExtractor_seekTo(eng->extractor, targetUs, AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC);
         AMediaCodec_flush(eng->codec);
