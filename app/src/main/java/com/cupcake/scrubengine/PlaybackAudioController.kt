@@ -135,14 +135,19 @@ internal class PlaybackAudioController(
                 audioClockBasePositionMs = rawMs
                 audioClockBaseNs = nowNs
             }
-            val clockMs = maxOf(rawMs, estimatedMs)
+            // Never let the extrapolated clock run far ahead of the platform
+            // playback position. A free-running estimate can outpace audible audio
+            // when MediaPlayer's position updates stall or the output path is late.
+            val maxLeadMs = AUDIO_CLOCK_MAX_LEAD_MS
+            val clockMs = maxOf(rawMs, minOf(estimatedMs, rawMs + maxLeadMs))
             val nowWallMs = SystemClock.elapsedRealtime()
             if (nowWallMs - lastClockDiagnosticWallMs >= AUDIO_CLOCK_DIAGNOSTIC_INTERVAL_MS) {
                 lastClockDiagnosticWallMs = nowWallMs
-                val lagMs = clockMs - rawMs
-                if (lagMs >= AUDIO_CLOCK_DIAGNOSTIC_THRESHOLD_MS) {
+                val leadMs = clockMs - rawMs
+                if (leadMs >= AUDIO_CLOCK_DIAGNOSTIC_THRESHOLD_MS) {
                     diagnostic("AUDIO_CLOCK_INTERPOLATED raw=" + rawMs + "ms estimated=" +
-                        clockMs + "ms lead=" + lagMs + "ms")
+                        estimatedMs + "ms used=" + clockMs + "ms lead=" + leadMs +
+                        "ms capped=" + (estimatedMs > rawMs + maxLeadMs))
                 }
             }
             clockMs
@@ -346,6 +351,7 @@ internal class PlaybackAudioController(
         const val AUDIO_DRIFT_CHECK_INTERVAL_MS = 500L
         const val AUDIO_REUSE_POSITION_TOLERANCE_MS = 45L
         const val AUDIO_CLOCK_DIAGNOSTIC_INTERVAL_MS = 500L
-        const val AUDIO_CLOCK_DIAGNOSTIC_THRESHOLD_MS = 25L
+        const val AUDIO_CLOCK_DIAGNOSTIC_THRESHOLD_MS = 15L
+        const val AUDIO_CLOCK_MAX_LEAD_MS = 20L
     }
 }
