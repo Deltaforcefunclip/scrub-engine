@@ -31,6 +31,9 @@ internal class PlaybackAudioController(
     private var audioStartTargetMs = 0L
     private var audioStartPolls = 0
     private var lastDriftCheckWallMs = 0L
+    private var lastDriftResyncWallMs = 0L
+    private var driftCandidateSign = 0
+    private var driftCandidateCount = 0
 
     private val audioStartPoll = object : Runnable {
         override fun run() {
@@ -97,12 +100,26 @@ internal class PlaybackAudioController(
         if (audioPosition < 0L) return
         val target = sourceMs.coerceAtLeast(0L)
         val drift = audioPosition - target
-        if (kotlin.math.abs(drift) < AUDIO_DRIFT_THRESHOLD_MS) return
+        val sign = if (drift > 0L) 1 else -1
+        if (kotlin.math.abs(drift) < AUDIO_DRIFT_THRESHOLD_MS) {
+            driftCandidateSign = 0
+            driftCandidateCount = 0
+            return
+        }
+        if (sign == driftCandidateSign) driftCandidateCount++ else {
+            driftCandidateSign = sign
+            driftCandidateCount = 1
+        }
+        if (driftCandidateCount < AUDIO_DRIFT_CONFIRM_SAMPLES) return
+        if (now - lastDriftResyncWallMs < AUDIO_DRIFT_RESYNC_COOLDOWN_MS) return
         try {
             seekTargetSourceMs = target
             seekInFlight = true
+            lastDriftResyncWallMs = now
+            driftCandidateSign = 0
+            driftCandidateCount = 0
             diagnostic("AUDIO_DRIFT_RESYNC_REQUEST target=" + target + "ms audio=" +
-                audioPosition + "ms drift=" + drift + "ms")
+                audioPosition + "ms drift=" + drift + "ms confirmed=" + AUDIO_DRIFT_CONFIRM_SAMPLES)
             current.seekTo(target.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
         } catch (e: IllegalStateException) {
             seekInFlight = false
@@ -146,6 +163,9 @@ internal class PlaybackAudioController(
         seekInFlight = false
         lastSyncedSourceMs = -1L
         lastDriftCheckWallMs = 0L
+        lastDriftResyncWallMs = 0L
+        driftCandidateSign = 0
+        driftCandidateCount = 0
         try {
             val next = MediaPlayer()
             player = next
@@ -264,6 +284,9 @@ internal class PlaybackAudioController(
         seekTargetSourceMs = -1L
         lastSyncedSourceMs = -1L
         lastDriftCheckWallMs = 0L
+        lastDriftResyncWallMs = 0L
+        driftCandidateSign = 0
+        driftCandidateCount = 0
         shouldPlay = false
         handler.removeCallbacks(audioStartPoll)
         try {
@@ -280,6 +303,8 @@ internal class PlaybackAudioController(
         const val AUDIO_START_TIMEOUT_MS = 0L
         const val AUDIO_POLL_INTERVAL_MS = 25L
         const val AUDIO_DRIFT_CHECK_INTERVAL_MS = 500L
-        const val AUDIO_DRIFT_THRESHOLD_MS = 180L
+        const val AUDIO_DRIFT_THRESHOLD_MS = 450L
+        const val AUDIO_DRIFT_CONFIRM_SAMPLES = 3
+        const val AUDIO_DRIFT_RESYNC_COOLDOWN_MS = 4000L
     }
 }
