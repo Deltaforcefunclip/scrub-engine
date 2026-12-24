@@ -205,10 +205,30 @@ internal class PlaybackAudioController(
         if (!prepared) return
         try {
             if (current.isPlaying) current.pause()
+            val currentPosition = current.currentPosition.toLong().coerceAtLeast(0L)
+            val positionDelta = kotlin.math.abs(currentPosition - target)
+
+            // A pause commonly leaves the audio head a fraction of a frame ahead
+            // of the last video PTS. Rewinding MediaPlayer to that older PTS can
+            // replay a tiny audio fragment on the next Resume. Retain the paused
+            // audio head when it is already close; only seek for a real mismatch
+            // (for example, after an exact scrub landing).
+            if (positionDelta <= AUDIO_REUSE_POSITION_TOLERANCE_MS) {
+                seekTargetSourceMs = target
+                seekInFlight = false
+                lastSyncedSourceMs = target
+                diagnostic("AUDIO_SYNC_PAUSED_RETAIN key=" + key + " target=" + target +
+                    "ms position=" + currentPosition + "ms delta=" + positionDelta +
+                    "ms action=retain_no_seek")
+                return
+            }
+
             seekTargetSourceMs = target
             seekInFlight = true
             current.seekTo(target.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
-            diagnostic("AUDIO_SYNC_PAUSED key=" + key + " target=" + target + "ms")
+            diagnostic("AUDIO_SYNC_PAUSED_SEEK key=" + key + " target=" + target +
+                "ms position=" + currentPosition + "ms delta=" + positionDelta +
+                "ms action=seek")
         } catch (e: IllegalStateException) {
             seekInFlight = false
             Log.w(TAG, "AUDIO_SYNC_PAUSED_FAILED key=" + key, e)
@@ -357,8 +377,16 @@ internal class PlaybackAudioController(
         audioStartBaselineMs = -1L
         pendingStartCallback = null
         handler.removeCallbacks(audioStartPoll)
-        try { if (prepared && player?.isPlaying == true) player?.pause() }
-        catch (_: IllegalStateException) {}
+        try {
+            val current = player
+            if (prepared && current != null) {
+                val wasPlaying = current.isPlaying
+                val position = current.currentPosition.toLong()
+                if (wasPlaying) current.pause()
+                diagnostic("AUDIO_PAUSE_CAPTURE position=" + position +
+                    "ms wasPlaying=" + wasPlaying + " action=pause_without_seek")
+            }
+        } catch (_: IllegalStateException) {}
     }
 
     fun release() {
