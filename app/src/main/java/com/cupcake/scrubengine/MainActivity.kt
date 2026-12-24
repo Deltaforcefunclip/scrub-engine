@@ -1289,6 +1289,9 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 if (outSourceMs >= 0L) {
+                    // Keep the independent audio clock aligned to the actual
+                    // source PTS presented by the video decoder.
+                    playbackAudio.syncToVideoPosition(activePl.clip.sourceKey, outSourceMs)
                     if (res.presentedAtNs > 0L) diagnostics.recordPresentedFrame(res.presentedAtNs, res.decodedFrames, outSourceMs)
                     diagnostics.recordPlaybackFrame(System.nanoTime(), res.workerQueueMs, res.nativeWallMs, res.decodeMs, res.mainCallbackWaitMs, res.decoderInputWaitMs, res.decoderOutputWaitMs, res.decoderReleaseMs, res.decoderRenderMs, res.decoderInputBufferMs, res.decoderSampleReadMs, res.decoderQueueInputMs, res.decoderExtractorAdvanceMs)
                     val mapped = (activePl.timelineStartMs + (outSourceMs - activePl.clip.sourceInMs))
