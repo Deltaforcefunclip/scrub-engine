@@ -45,12 +45,39 @@ internal class PlaybackAudioController(context: Context) {
         }
     }
 
-    private fun open(key: String, uri: Uri, sourceMs: Long) {
+    /**
+     * Align the paused audio decoder with the settled video playhead.
+     * Scrubbing remains silent; playback will start from this aligned position.
+     */
+    fun syncPaused(key: String, uri: Uri, sourceMs: Long) {
+        val target = sourceMs.coerceAtLeast(0L)
+        shouldPlay = false
+        pendingSourceMs = target
+        if (unavailableKey == key) return
+
+        if (activeKey != key || player == null) {
+            open(key, uri, target, startWhenReady = false)
+            return
+        }
+
+        val current = player ?: return
+        if (!prepared) return
+        try {
+            if (current.isPlaying) current.pause()
+            current.seekTo(target.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+            lastSyncMs = SystemClock.elapsedRealtime()
+            Log.i(TAG, "AUDIO_SYNC_PAUSED key=" + key + " sourceMs=" + target)
+        } catch (e: IllegalStateException) {
+            Log.w(TAG, "AUDIO_SYNC_PAUSED_FAILED key=" + key, e)
+        }
+    }
+
+    private fun open(key: String, uri: Uri, sourceMs: Long, startWhenReady: Boolean = true) {
         releasePlayer()
         val token = ++generation
         activeKey = key
         unavailableKey = null
-        shouldPlay = true
+        shouldPlay = startWhenReady
         pendingSourceMs = sourceMs
         prepared = false
         try {
@@ -65,14 +92,18 @@ internal class PlaybackAudioController(context: Context) {
             next.setOnPreparedListener { ready ->
                 if (token != generation || ready !== player) return@setOnPreparedListener
                 prepared = true
-                if (!shouldPlay) return@setOnPreparedListener
                 try {
-                    ready.seekTo(pendingSourceMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
-                    ready.start()
+                    val targetMs = pendingSourceMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                    ready.seekTo(targetMs)
                     lastSyncMs = SystemClock.elapsedRealtime()
-                    Log.i(TAG, "AUDIO_READY key=" + key + " sourceMs=" + pendingSourceMs)
+                    if (shouldPlay) {
+                        ready.start()
+                        Log.i(TAG, "AUDIO_READY key=" + key + " sourceMs=" + pendingSourceMs)
+                    } else {
+                        Log.i(TAG, "AUDIO_SYNC_READY key=" + key + " sourceMs=" + pendingSourceMs)
+                    }
                 } catch (e: IllegalStateException) {
-                    Log.w(TAG, "AUDIO_START_FAILED key=" + key, e)
+                    Log.w(TAG, "AUDIO_PREPARE_SYNC_FAILED key=" + key, e)
                     releasePlayer()
                 }
             }
