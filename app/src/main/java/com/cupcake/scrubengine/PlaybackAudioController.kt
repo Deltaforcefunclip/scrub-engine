@@ -68,11 +68,31 @@ internal class PlaybackAudioController(
         if (!prepared) return
         try {
             if (current.isPlaying) current.pause()
-            if (seekInFlight && kotlin.math.abs(seekTargetSourceMs - target) <= 45L) return
+            if (seekInFlight && kotlin.math.abs(seekTargetSourceMs - target) <= 45L) {
+                diagnostic("AUDIO_START_WAIT_EXISTING_SEEK target=" + target + "ms")
+                return
+            }
+
+            // Pause already leaves MediaPlayer prepared and buffered. Scrub-end
+            // also performs syncPaused(). Re-seeking an already aligned player
+            // here adds a decoder/audio pipeline stall immediately after Play.
+            val currentPosition = current.currentPosition.toLong()
+            val positionDelta = kotlin.math.abs(currentPosition - target)
+            if (positionDelta <= AUDIO_REUSE_POSITION_TOLERANCE_MS) {
+                seekTargetSourceMs = target
+                seekInFlight = false
+                lastSyncedSourceMs = target
+                diagnostic("AUDIO_REUSE_PAUSED_BUFFER target=" + target +
+                    "ms position=" + currentPosition + "ms delta=" + positionDelta + "ms")
+                startAudioAndWaitForProgress(key, current)
+                return
+            }
+
             seekTargetSourceMs = target
             seekInFlight = true
             current.seekTo(target.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
-            diagnostic("AUDIO_SEEK_REQUEST key=" + key + " target=" + target + "ms reason=play")
+            diagnostic("AUDIO_SEEK_REQUEST key=" + key + " target=" + target + "ms reason=play delta=" +
+                (currentPosition - target) + "ms")
         } catch (e: IllegalStateException) {
             seekInFlight = false
             Log.w(TAG, "AUDIO_PLAY_SYNC_FAILED key=" + key, e)
@@ -283,5 +303,6 @@ internal class PlaybackAudioController(
         const val AUDIO_START_TIMEOUT_MS = 0L
         const val AUDIO_POLL_INTERVAL_MS = 25L
         const val AUDIO_DRIFT_CHECK_INTERVAL_MS = 500L
+        const val AUDIO_REUSE_POSITION_TOLERANCE_MS = 45L
     }
 }
