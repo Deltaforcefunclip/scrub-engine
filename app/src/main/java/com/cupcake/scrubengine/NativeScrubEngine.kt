@@ -37,6 +37,7 @@ class NativeScrubEngine : CupcakeScrubEngine {
     private val infoBuffer = LongArray(6)
     private val scrubStatsBuffer = LongArray(9)
     private val stepStatsBuffer = LongArray(37)
+    private val playbackNeedsWarmup = AtomicBoolean(true)
 
     private data class PendingScrubRequest(
         val appContext: Context,
@@ -79,6 +80,24 @@ class NativeScrubEngine : CupcakeScrubEngine {
     private external fun nativeStepFrame(
         handle: Long, direction: Int, requestSerial: Long, outStats: LongArray
     ): Boolean
+
+    // Direction 4 prepares decoder output into the GL-owner ready queue.
+    // Direction 5 presents one queued texture without doing decoder work.
+    private fun nativePlaybackPresent(handle: Long, serial: Long, outStats: LongArray): Boolean {
+        if (playbackNeedsWarmup.compareAndSet(true, false)) {
+            val warmupStats = LongArray(37).also { it[0] = -1L }
+            nativeStepFrame(handle, 4, serial, warmupStats)
+        }
+        outStats.fill(0L)
+        outStats[0] = -1L
+        return nativeStepFrame(handle, 5, serial, outStats)
+    }
+
+    private fun nativePlaybackPrepare(handle: Long, serial: Long) {
+        if (serial != scrubSerial.get()) return
+        val prepareStats = LongArray(37).also { it[0] = -1L }
+        nativeStepFrame(handle, 4, serial, prepareStats)
+    }
     private external fun nativeMarkNeedsResync(handle: Long, sourceUs: Long)
     private external fun nativeGetPresentationDiagnostics(handle: Long, outStats: LongArray)
     private external fun nativeCloseClip(handle: Long)
@@ -364,7 +383,8 @@ class NativeScrubEngine : CupcakeScrubEngine {
                 if (ok && workerSurface?.isValid == true) {
                     stepStatsBuffer.fill(0L)
                     stepStatsBuffer[0] = -1L
-                    rendered = nativeStepFrame(h, direction, requestSerial, stepStatsBuffer)
+                    rendered = if (direction == 3) nativePlaybackPresent(h, requestSerial, stepStatsBuffer)
+                    else nativeStepFrame(h, direction, requestSerial, stepStatsBuffer)
                     if (stepStatsBuffer[0] >= 0L) framePtsMs = stepStatsBuffer[0] / 1000L
                     frameDecodeMs = stepStatsBuffer[1] / 1000f
                     frameEos = stepStatsBuffer[3] == 1L
@@ -394,6 +414,10 @@ class NativeScrubEngine : CupcakeScrubEngine {
                 )
                 onWorkerComplete?.invoke(res)
                 mainHandler.post { if (requestSerial == scrubSerial.get()) onResult(res) }
+                // Publish the frame before refilling; decoding must not delay its callback.
+                if (direction == 3 && requestSerial == scrubSerial.get()) {
+                    nativePlaybackPrepare(h, requestSerial)
+                }
                 return@execute
             }
 
@@ -407,7 +431,8 @@ class NativeScrubEngine : CupcakeScrubEngine {
             stepStatsBuffer.fill(0L)
             stepStatsBuffer[0] = -1L
             val nativeStartNs = System.nanoTime()
-            val ok = nativeStepFrame(h, direction, requestSerial, stepStatsBuffer)
+            val ok = if (direction == 3) nativePlaybackPresent(h, requestSerial, stepStatsBuffer)
+            else nativeStepFrame(h, direction, requestSerial, stepStatsBuffer)
             val nativeWallMs = (System.nanoTime() - nativeStartNs) / 1_000_000f
             val workerQueueMs = (workerStartNs - requestNs) / 1_000_000f
             val postNs = System.nanoTime()
@@ -464,6 +489,11 @@ class NativeScrubEngine : CupcakeScrubEngine {
                     onResult(workerResult.copy(mainCallbackWaitMs = callbackWaitMs))
                 }
             }
+            // PREPARE stays on the serialized worker/GL owner but runs after
+            // PRESENT has published its result. The next PRESENT can queue now.
+            if (direction == 3 && requestSerial == scrubSerial.get()) {
+                nativePlaybackPrepare(h, requestSerial)
+            }
         }
     }
 
@@ -495,6 +525,7 @@ class NativeScrubEngine : CupcakeScrubEngine {
       }
 
     private fun cancelPendingScrub() {
+        playbackNeedsWarmup.set(true)
         val serial = scrubSerial.incrementAndGet()
         pendingScrub.set(null)
         notifyLatestSerial(serial)
