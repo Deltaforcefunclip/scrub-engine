@@ -1121,7 +1121,14 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
         (forceFlush || eng->needsResync || reverseTarget ||
          (eng->lastPtsUs >= 0 && targetUs - eng->lastPtsUs > 1500000));
     if (doFlush) {
-        AMediaExtractor_seekTo(eng->extractor, targetUs, AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC);
+        // During a fast forward flick, start from the nearest sync point rather
+        // than always walking from the preceding keyframe. This keeps preview
+        // PTS close to the moving target when GOPs are long. Exact landing and
+        // reverse refill continue to use PREVIOUS_SYNC for frame correctness.
+        const auto seekMode = (mode == MODE_FAST_SWIPE && !reverseTarget)
+            ? AMEDIAEXTRACTOR_SEEK_CLOSEST_SYNC
+            : AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC;
+        AMediaExtractor_seekTo(eng->extractor, targetUs, seekMode);
         AMediaCodec_flush(eng->codec);
         eng->inputEos = false;
         eng->outputEos = false;
