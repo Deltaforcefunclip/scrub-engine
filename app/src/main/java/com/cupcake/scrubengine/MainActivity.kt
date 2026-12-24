@@ -2591,9 +2591,11 @@ stage("Main callback wait", pipelineSnap.map { it.callbackWaitMs })
         private var lastTouchX = 0f
         private var smoothSpeedDp = 0f
 
-        // A fast flick previews a small, direction-independent set of points
-        // along the OverScroller trajectory. Samples become denser near landing.
-        private val flingPreviewFractions = floatArrayOf(0.10f, 0.30f, 0.52f, 0.70f, 0.84f, 0.93f, 0.98f)
+        // A fast flick uses sparse previews early, then denser samples near
+        // landing so the final part can transition from FAST to NORMAL scrubbing.
+        private val flingPreviewFractions = floatArrayOf(
+            0.10f, 0.30f, 0.52f, 0.68f, 0.78f, 0.86f, 0.92f, 0.96f, 0.985f, 0.997f
+        )
         private var flingStartX = 0
         private var flingFinalX = 0
         private var nextFlingPreviewIndex = 0
@@ -2804,7 +2806,16 @@ stage("Main callback wait", pipelineSnap.map { it.callbackWaitMs })
             val candidateMs = (candidateX / pxPerMs)
                 .roundToLong().coerceIn(0L, totalDurationMs)
             if (candidateMs != lastEmittedMs) {
-                emitScrub(candidateMs, mode)
+                // Keep long-distance movement lightweight. Once the fling has
+                // covered 78% of its predicted travel, switch to NORMAL_DRAG
+                // so the increasingly close landing candidates are decoded
+                // with the regular scrub path rather than coarse fast previews.
+                val landingMode = if (fraction >= 0.78f) {
+                    ScrubMode.NORMAL_DRAG
+                } else {
+                    mode
+                }
+                emitScrub(candidateMs, landingMode)
                 flingPreviewCount++
             }
         }
