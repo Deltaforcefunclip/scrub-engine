@@ -2596,7 +2596,7 @@ stage("Main callback wait", pipelineSnap.map { it.callbackWaitMs })
         // decoder cursor warm; SETTLE_EXACT alone resolves the final frame.
         private val flingPreviewFractions = floatArrayOf(
             0.10f, 0.30f, 0.52f, 0.68f,
-            0.78f, 0.86f, 0.92f, 0.96f, 0.98f, 0.99f, 0.995f, 0.998f, 0.9995f
+            0.78f, 0.86f, 0.92f, 0.96f, 0.98f, 0.99f, 0.995f
         )
         private var flingStartX = 0
         private var flingFinalX = 0
