@@ -167,9 +167,10 @@ class MainActivity : AppCompatActivity() {
                         playbackGateDiagnosticWallMs = wallNow
                         diagnostics.recordInfo(
                             "PLAY_GATE_WAIT",
-                            "session=\u0024playbackSessionGeneration audio=\u0024{audioGateMs}ms lastVideo=\u0024{lastPtsForGateMs}ms " +
-                                "nextVideo=\u0024{nextPtsForGateMs}ms gap=\u0024{gateGapMs}ms firstPending=\u0024playbackFirstFramePending " +
-                                "requestInFlight=\u0024playbackRequestInFlight retryPending=\u0024playbackRetryPending"
+                            "session=" + playbackSessionGeneration + " audio=" + audioGateMs +
+                                "ms lastVideo=" + lastPtsForGateMs + "ms nextVideo=" + nextPtsForGateMs +
+                                "ms gap=" + gateGapMs + "ms firstPending=" + playbackFirstFramePending +
+                                " requestInFlight=" + playbackRequestInFlight + " retryPending=" + playbackRetryPending
                         )
                     }
                 }
