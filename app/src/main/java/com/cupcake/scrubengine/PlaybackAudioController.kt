@@ -31,9 +31,6 @@ internal class PlaybackAudioController(
     private var audioStartTargetMs = 0L
     private var audioStartPolls = 0
     private var lastDriftCheckWallMs = 0L
-    private var lastDriftResyncWallMs = 0L
-    private var driftCandidateSign = 0
-    private var driftCandidateCount = 0
 
     private val audioStartPoll = object : Runnable {
         override fun run() {
@@ -85,9 +82,12 @@ internal class PlaybackAudioController(
     }
 
     /**
-     * Reconcile the independent MediaPlayer clock with the source PTS of each
-     * presented video frame. MediaPlayer can drift after a long playback run;
-     * without periodic correction that offset persists until the next restart.
+     * Observe audio/video clock drift without seeking the audio stream.
+     * Playback audio is continuous: correcting small timing differences with
+     * MediaPlayer.seekTo() can create audible repeated fragments.
+     *
+     * The next playback pacing stage will use the audio clock to schedule video
+     * frames; this observer is intentionally diagnostic-only.
      */
     fun syncToVideoPosition(key: String, sourceMs: Long) {
         if (!shouldPlay || !prepared || activeKey != key || seekInFlight) return
@@ -98,34 +98,9 @@ internal class PlaybackAudioController(
         if (!current.isPlaying) return
         val audioPosition = try { current.currentPosition.toLong() } catch (_: Exception) { -1L }
         if (audioPosition < 0L) return
-        val target = sourceMs.coerceAtLeast(0L)
-        val drift = audioPosition - target
-        val sign = if (drift > 0L) 1 else -1
-        if (kotlin.math.abs(drift) < AUDIO_DRIFT_THRESHOLD_MS) {
-            driftCandidateSign = 0
-            driftCandidateCount = 0
-            return
-        }
-        if (sign == driftCandidateSign) driftCandidateCount++ else {
-            driftCandidateSign = sign
-            driftCandidateCount = 1
-        }
-        if (driftCandidateCount < AUDIO_DRIFT_CONFIRM_SAMPLES) return
-        if (now - lastDriftResyncWallMs < AUDIO_DRIFT_RESYNC_COOLDOWN_MS) return
-        try {
-            seekTargetSourceMs = target
-            seekInFlight = true
-            lastDriftResyncWallMs = now
-            driftCandidateSign = 0
-            driftCandidateCount = 0
-            diagnostic("AUDIO_DRIFT_RESYNC_REQUEST target=" + target + "ms audio=" +
-                audioPosition + "ms drift=" + drift + "ms confirmed=" + AUDIO_DRIFT_CONFIRM_SAMPLES)
-            current.seekTo(target.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
-        } catch (e: IllegalStateException) {
-            seekInFlight = false
-            Log.w(TAG, "AUDIO_DRIFT_RESYNC_FAILED key=" + key, e)
-            diagnostic("AUDIO_DRIFT_RESYNC_FAILED target=" + target + "ms")
-        }
+        val drift = audioPosition - sourceMs.coerceAtLeast(0L)
+        diagnostic("AUDIO_VIDEO_CLOCK drift=" + drift + "ms audio=" + audioPosition +
+            "ms video=" + sourceMs + "ms action=observe_only")
     }
 
     fun syncPaused(key: String, uri: Uri, sourceMs: Long) {
@@ -163,9 +138,6 @@ internal class PlaybackAudioController(
         seekInFlight = false
         lastSyncedSourceMs = -1L
         lastDriftCheckWallMs = 0L
-        lastDriftResyncWallMs = 0L
-        driftCandidateSign = 0
-        driftCandidateCount = 0
         try {
             val next = MediaPlayer()
             player = next
@@ -303,8 +275,5 @@ internal class PlaybackAudioController(
         const val AUDIO_START_TIMEOUT_MS = 0L
         const val AUDIO_POLL_INTERVAL_MS = 25L
         const val AUDIO_DRIFT_CHECK_INTERVAL_MS = 500L
-        const val AUDIO_DRIFT_THRESHOLD_MS = 450L
-        const val AUDIO_DRIFT_CONFIRM_SAMPLES = 3
-        const val AUDIO_DRIFT_RESYNC_COOLDOWN_MS = 4000L
     }
 }
