@@ -239,6 +239,14 @@ public:
     int32_t scrubForwardDequeuedAtLastCall = 0;
     int64_t scrubForwardSeekLastCallUs = 0;
 
+    // Keep partial reverse-GOP progress between latest-wins pointer requests.
+    // A short refill often cannot reach a target in one 120ms slice; restarting
+    // at PREVIOUS_SYNC for every new pointer sample repeatedly decodes the same
+    // GOP prefix and prevents the reverse cache from ever warming.
+    bool reverseRefillPending = false;
+    int64_t reverseRefillCursorUs = -1;
+    int64_t reverseRefillLastCallUs = 0;
+
     void verifyGlOwner(const char* operation) {
         if (!glOwnerThreadSet) return;
         const std::thread::id currentThread = std::this_thread::get_id();
@@ -1019,6 +1027,9 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
         eng->scrubForwardSeekPending = false;
         eng->scrubForwardSeekTargetUs = -1;
         eng->scrubForwardSeekLastCallUs = 0;
+        eng->reverseRefillPending = false;
+        eng->reverseRefillCursorUs = -1;
+        eng->reverseRefillLastCallUs = 0;
         eng->scrubForwardQueuedAtLastCall = eng->diagQueuedBuffers;
         eng->scrubForwardDequeuedAtLastCall = eng->diagDequeuedBuffers;
         LOGI("PLAYBACK_TO_SCRUB_RESYNC targetUs=%lld lastPtsUs=%lld previousSerial=%lld",
@@ -1065,15 +1076,29 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
     if (reverseCacheMiss) {
         LOGI("SCRUB_REVERSE_DIRECTION targetUs=%lld mode=%d direction=%d lastPtsUs=%lld",
              (long long)targetUs, (int)mode, direction, (long long)eng->lastPtsUs);
-        AMediaExtractor_seekTo(eng->extractor, targetUs, AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC);
-        AMediaCodec_flush(eng->codec);
-        eng->inputEos = false;
-        eng->outputEos = false;
+        // Continue a partial GOP only while the new target is still ahead of
+        // the real decoder cursor. If the target has moved behind that cursor,
+        // the missing frame cannot be recovered from forward decode progress
+        // and we must seek to its preceding sync sample again.
+        const bool continueReverseRefill =
+            eng->reverseRefillPending &&
+            eng->reverseRefillCursorUs >= 0 &&
+            targetUs > eng->reverseRefillCursorUs + eng->frameDeltaUs / 2 &&
+            targetUs <= eng->reverseRefillCursorUs + 1500000 &&
+            nowUs() - eng->reverseRefillLastCallUs <= 350000;
+
+        if (!continueReverseRefill) {
+            AMediaExtractor_seekTo(eng->extractor, targetUs, AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC);
+            AMediaCodec_flush(eng->codec);
+            eng->inputEos = false;
+            eng->outputEos = false;
+            stats[2] = 1;
+            eng->reverseRefillCursorUs = -1;
+        }
         eng->needsResync = false;
         eng->resumeNeedsResync = false;
         eng->scrubForwardSeekPending = false;
         eng->scrubForwardSeekTargetUs = -1;
-        stats[2] = 1;
 
         const int64_t cacheFromUs = std::max<int64_t>(
             0, targetUs - (int64_t)(eng->maxCacheFrames - 1) * eng->frameDeltaUs);
@@ -1084,10 +1109,8 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
         // Reverse GOP refill is opportunistic: cap the whole request, not
         // each decoded frame, so a long GOP cannot monopolize the scrub worker.
         const int64_t refillDeadlineUs = nowUs() + 120000;
-        // A GOP refill must survive pointer supersession: otherwise each
-        // 50ms reverse sample cancels the decoder before it reaches the target,
-        // so the cache never warms and every frame request flushes again.
-        // Keep this bounded to 120ms; only the newest serial may present below.
+        // A GOP refill must survive pointer supersession. The decode cursor
+        // is retained so the next target can continue from this partial slice.
         while (decodedFrames < 180 && nowUs() < refillDeadlineUs) {
             int64_t framePts = -1;
             bool frameEos = false;
@@ -1105,6 +1128,15 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
             if (frameEos) break;
         }
 
+        if (decodedPts >= 0) {
+            eng->reverseRefillCursorUs = decodedPts;
+            eng->reverseRefillLastCallUs = nowUs();
+            eng->reverseRefillPending = !reachedTarget;
+        } else if (!continueReverseRefill) {
+            eng->reverseRefillPending = false;
+            eng->reverseRefillCursorUs = -1;
+            eng->reverseRefillLastCallUs = 0;
+        }
         const bool requestStillCurrent =
             eng->latestSerial.load(std::memory_order_acquire) == serial;
         int64_t renderedPts = -1;
@@ -1122,6 +1154,11 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
         env->SetLongArrayRegion(outStats, 0, 9, stats);
         return presented ? JNI_TRUE : JNI_FALSE;
     }
+
+    // A direction change invalidates any partial reverse-GOP continuation.
+    eng->reverseRefillPending = false;
+    eng->reverseRefillCursorUs = -1;
+    eng->reverseRefillLastCallUs = 0;
 
     // Continue the same forward GOP walk while the extractor/codec has
     // demonstrably advanced. The visible PTS can remain far behind a fast
