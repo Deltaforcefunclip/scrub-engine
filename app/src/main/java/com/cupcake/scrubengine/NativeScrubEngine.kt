@@ -412,7 +412,7 @@ class NativeScrubEngine : CupcakeScrubEngine {
                     playbackPreparedFrames = stepStatsBuffer[35],
                     playbackPresentedFrames = stepStatsBuffer[36]
                 )
-                onWorkerComplete?.invoke(res)
+                if (requestSerial == scrubSerial.get()) onWorkerComplete?.invoke(res)
                 mainHandler.post { if (requestSerial == scrubSerial.get()) onResult(res) }
                 // Publish the frame before refilling; decoding must not delay its callback.
                 if (direction == 3 && requestSerial == scrubSerial.get()) {
@@ -482,7 +482,7 @@ class NativeScrubEngine : CupcakeScrubEngine {
             )
             // Release the playback scheduler from the decoder worker, not from
             // the main-thread UI callback. UI work can now lag without stalling decode.
-            onWorkerComplete?.invoke(workerResult)
+            if (requestSerial == scrubSerial.get()) onWorkerComplete?.invoke(workerResult)
             mainHandler.post {
                 if (requestSerial == scrubSerial.get()) {
                     val callbackWaitMs = (System.nanoTime() - postNs) / 1_000_000f
