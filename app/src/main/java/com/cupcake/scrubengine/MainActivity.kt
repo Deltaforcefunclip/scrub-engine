@@ -95,6 +95,13 @@ class MainActivity : AppCompatActivity() {
 
     // Playback & frame hold
     private val playbackAudio by lazy { PlaybackAudioController(applicationContext) }
+    private val audioSyncRunnable = Runnable {
+        if (isPlaying) return@Runnable
+        val active = findPlacement(playheadMs) ?: return@Runnable
+        val sourceMs = (active.clip.sourceInMs + (playheadMs - active.timelineStartMs))
+            .coerceIn(active.clip.sourceInMs, active.clip.sourceOutMs)
+        playbackAudio.syncPaused(active.clip.sourceKey, active.clip.uri, sourceMs)
+    }
     @Volatile private var isPlaying = false
     private var playbackPendingRetries = 0
     private var holdDirection = 0
@@ -941,6 +948,13 @@ class MainActivity : AppCompatActivity() {
         if (pl != null) {
             fitPreviewAspect(pl.clip.width, pl.clip.height, pl.clip.rotationDeg)
         }
+        // Sync audio only after the exact landing frame has completed. This
+        // prevents audio seeks from racing the active scrub/flick decoder work.
+        if (res.mode == ScrubMode.SETTLE_EXACT && res.success &&
+            !isPlaying && !timelineView.isUserActive
+        ) {
+            scheduleAudioSync(60L)
+        }
 
         val tag = when {
             res.switchedClip -> "switch"
@@ -1132,6 +1146,7 @@ class MainActivity : AppCompatActivity() {
         if (isPlaying) {
             diagnostics.recordPlaybackPause(System.nanoTime())
             stopPlayback()
+            scheduleAudioSync(80L)
             return
         }
         val total = totalDurationMs()
@@ -1340,6 +1355,11 @@ class MainActivity : AppCompatActivity() {
                 // Next PLAY_FRAME is driven by the fixed Choreographer 30fps deadline.
             }
         )
+    }
+
+    private fun scheduleAudioSync(delayMs: Long = 80L) {
+        handler.removeCallbacks(audioSyncRunnable)
+        if (!isPlaying) handler.postDelayed(audioSyncRunnable, delayMs.coerceAtLeast(0L))
     }
 
     private fun stopAllMotion() {
