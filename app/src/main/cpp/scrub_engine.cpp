@@ -1383,7 +1383,11 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeStepFrame(
     eng->diagExtractorSamplePtsUs = -1;
 
     // Mode Play cepat: direction == 2 berarti maju TANPA copy FBO ke cache!
-    bool fastPlay = (direction == 3);
+    // Playback is split into owner-thread PREPARE (4) and PRESENT (5) phases.
+    // Direction 3 remains the compatibility combined path for existing callers.
+    bool fastPlay = (direction == 3 || direction == 4 || direction == 5);
+    const bool prepareOnly = (direction == 4);
+    const bool presentOnly = (direction == 5);
     if (fastPlay && eng->lastPlayWallUs <= 0 && !eng->resumeCatchupPending) {
         eng->resumeCatchupPending = true;
         const int64_t fallbackResumeTargetUs = eng->lastPtsUs +
@@ -1607,46 +1611,58 @@ stats[19] = eng->diagInputStatus;
             }
         }
 
+        if (!prepareOnly) {
         // Present only a frame fully copied into the dedicated ready queue.
-        int64_t presentedPts = -1;
-        const bool hadReadyFrame = eng->presentPlaybackReadyFrame(&presentedPts);
-        if (hadReadyFrame) {
-            pts = presentedPts;
-            eng->lastPtsUs = presentedPts;
-            ++decodedFrames;
-            stats[31] = nowUs() * 1000;
-            stats[32] = 1;
-            if (resumeCatchup) {
-                eng->resumeCatchupPending = false;
-                ++eng->diagResumeSuccess;
+            int64_t presentedPts = -1;
+            const bool hadReadyFrame = eng->presentPlaybackReadyFrame(&presentedPts);
+            if (hadReadyFrame) {
+                pts = presentedPts;
+                eng->lastPtsUs = presentedPts;
+                ++decodedFrames;
+                stats[31] = nowUs() * 1000;
+                stats[32] = 1;
+                if (resumeCatchup) {
+                    eng->resumeCatchupPending = false;
+                    ++eng->diagResumeSuccess;
+                }
+            } else {
+                ++eng->playbackQueueUnderflows;
             }
-        } else {
-            ++eng->playbackQueueUnderflows;
+    
+    
         }
 
+        if (!presentOnly) {
         // Continuous bounded refill: keep the decoder one frame ahead without
-        // tying frame consumption to the number of frames decoded in this tick.
-        if (eng->playbackReadyFrames.size() < eng->maxPlaybackReadyFrames &&
-            !eng->outputEos &&
-            eng->latestSerial.load(std::memory_order_acquire) == requestSerial) {
-            const int64_t nextTargetUs = eng->playbackReadyFrames.empty()
-                ? (eng->lastPtsUs >= 0
-                    ? eng->lastPtsUs + std::max<int64_t>(33333, eng->frameDeltaUs)
-                    : (resumeCatchup ? eng->resumeCatchupTargetUs : -1))
-                : eng->playbackReadyFrames.back().frame.ptsUs +
-                    std::max<int64_t>(33333, eng->frameDeltaUs);
-            int64_t preparedPts = -1;
-            bool prepareEos = false;
-            const bool prepared = eng->decodeNextFrame(
-                env, true, &preparedPts, &prepareEos, false, -1, nextTargetUs, 16, 0, 20000);
-            eos = eos || prepareEos;
-            if (prepared && preparedPts >= 0 &&
+            // tying frame consumption to the number of frames decoded in this tick.
+            if (eng->playbackReadyFrames.size() < eng->maxPlaybackReadyFrames &&
+                !eng->outputEos &&
                 eng->latestSerial.load(std::memory_order_acquire) == requestSerial) {
-                eng->storeCurrentOesInPlaybackQueue(preparedPts);
+                const int64_t nextTargetUs = eng->playbackReadyFrames.empty()
+                    ? (eng->lastPtsUs >= 0
+                        ? eng->lastPtsUs + std::max<int64_t>(33333, eng->frameDeltaUs)
+                        : (resumeCatchup ? eng->resumeCatchupTargetUs : -1))
+                    : eng->playbackReadyFrames.back().frame.ptsUs +
+                        std::max<int64_t>(33333, eng->frameDeltaUs);
+                int64_t preparedPts = -1;
+                bool prepareEos = false;
+                const bool prepared = eng->decodeNextFrame(
+                    env, true, &preparedPts, &prepareEos, false, -1, nextTargetUs, 16, 0, 20000);
+                eos = eos || prepareEos;
+                if (prepared && preparedPts >= 0 &&
+                    eng->latestSerial.load(std::memory_order_acquire) == requestSerial) {
+                    eng->storeCurrentOesInPlaybackQueue(preparedPts);
+                }
             }
+    
         }
+
         eng->lastPlayWallUs = tickUs;
-        if (!hadReadyFrame && !eos && eng->playbackReadyFrames.empty()) {
+        if (prepareOnly) {
+            // PREPARE succeeds when at least one frame is now ready; it never
+            // presents or advances the visible playhead.
+            ok = !eng->playbackReadyFrames.empty() || eos;
+        } else if (!hadReadyFrame && !eos && eng->playbackReadyFrames.empty()) {
             // The Kotlin scheduler can retry shortly while the decoder remains warm.
             ok = false;
         } else {
