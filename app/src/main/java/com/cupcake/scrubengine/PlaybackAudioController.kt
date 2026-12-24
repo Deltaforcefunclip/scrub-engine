@@ -144,20 +144,21 @@ internal class PlaybackAudioController(
                 audioClockBasePositionMs = rawMs
                 audioClockBaseNs = nowNs
             }
-            // Never let the extrapolated clock run far ahead of the platform
-            // playback position. A free-running estimate can outpace audible audio
-            // when MediaPlayer's position updates stall or the output path is late.
-            val maxLeadMs = AUDIO_CLOCK_MAX_LEAD_MS
-            val clockMs = maxOf(rawMs, minOf(estimatedMs, rawMs + maxLeadMs))
-            val leadMs = clockMs - rawMs
-            val capped = estimatedMs > rawMs + maxLeadMs
-            if (capped) clockCapHits++
+            // The audio start callback anchors this monotonic estimate to the
+            // MediaPlayer position at the actual start hand-off. Some Android
+            // MediaPlayer implementations briefly report an older currentPosition
+            // after resume/seek; clamping to that stale value throttles video even
+            // while audio is running. Never move the master clock backwards:
+            // accept a newer platform position, otherwise follow elapsed realtime.
+            val clockMs = maxOf(rawMs, estimatedMs)
+            val leadMs = (clockMs - rawMs).coerceAtLeast(0L)
+            if (leadMs > 30L) clockCapHits++
             val nowWallMs = SystemClock.elapsedRealtime()
             if (nowWallMs - lastClockDiagnosticWallMs >= AUDIO_CLOCK_DIAGNOSTIC_INTERVAL_MS) {
                 lastClockDiagnosticWallMs = nowWallMs
                 diagnostic("AUDIO_CLOCK_STATS calls=$clockSampleCalls rawUpdates=$clockRawUpdates " +
-                    "capHits=$clockCapHits raw=${rawMs}ms estimated=${estimatedMs}ms used=${clockMs}ms " +
-                    "lead=${leadMs}ms cappedNow=$capped maxLead=${maxLeadMs}ms")
+                    "rawLagHits=$clockCapHits raw=${rawMs}ms estimated=${estimatedMs}ms used=${clockMs}ms " +
+                    "lead=${leadMs}ms mode=monotonic_audio_anchor")
             }
             clockMs
         } catch (_: IllegalStateException) {
@@ -365,6 +366,5 @@ internal class PlaybackAudioController(
         const val AUDIO_REUSE_POSITION_TOLERANCE_MS = 45L
         const val AUDIO_CLOCK_DIAGNOSTIC_INTERVAL_MS = 500L
         const val AUDIO_CLOCK_DIAGNOSTIC_THRESHOLD_MS = 15L
-        const val AUDIO_CLOCK_MAX_LEAD_MS = 30L
     }
 }
