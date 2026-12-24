@@ -1475,39 +1475,35 @@ stats[19] = eng->diagInputStatus;
     env->SetLongArrayRegion(outStats, 0, 37, stats);
             return JNI_TRUE;
         }
-        // Manual reverse stepping shares the reverse-GOP refill cursor with
-        // reverse scrubbing. A 120ms slice may end before the requested frame;
-        // preserve that progress so the next step continues instead of seeking
-        // and flushing the same GOP prefix again.
-        const bool continueManualReverseRefill =
-            eng->reverseRefillPending &&
-            eng->reverseRefillCursorUs >= 0 &&
-            target > eng->reverseRefillCursorUs + eng->frameDeltaUs / 2 &&
-            target <= eng->reverseRefillCursorUs + 10000000 &&
-            nowUs() - eng->reverseRefillLastCallUs <= 500000;
-        if (!continueManualReverseRefill) {
-            AMediaExtractor_seekTo(eng->extractor, target, AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC);
-            AMediaCodec_flush(eng->codec);
-            eng->inputEos = false;
-            eng->outputEos = false;
-            stats[2] = 1;
-            eng->reverseRefillCursorUs = -1;
-        }
+        // Manual frame stepping uses an independent, complete GOP refill.
+        // Do not reuse the scrub worker's partial-refill cursor here: its input
+        // cursor can be ahead of decoded output and incorrectly reject the next
+        // reverse target. A manual step must either hit cache or decode through
+        // the requested PTS in this request, as the previously stable path did.
+        eng->reverseRefillPending = false;
+        eng->reverseRefillCursorUs = -1;
+        eng->reverseRefillLastCallUs = 0;
+        LOGI("STEP_REVERSE_BEGIN targetUs=%lld anchorUs=%lld cache=%zu serial=%lld",
+             (long long)target, (long long)eng->lastPtsUs,
+             eng->frameCache.size(), (long long)requestSerial);
+
+        AMediaExtractor_seekTo(eng->extractor, target, AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC);
+        AMediaCodec_flush(eng->codec);
+        eng->inputEos = false;
+        eng->outputEos = false;
+        stats[2] = 1;
         const int64_t cacheFromUs = std::max<int64_t>(
             0, target - (int64_t)(eng->maxCacheFrames - 1) * eng->frameDeltaUs);
         int64_t pts = -1;
         bool eos = false;
         bool ok = false;
         int decodedFrames = 0;
-        const int64_t refillDeadlineUs = nowUs() + 120000;
         while (decodedFrames < 180 &&
-               nowUs() < refillDeadlineUs &&
                eng->latestSerial.load(std::memory_order_acquire) == requestSerial) {
             int64_t decodedPts = -1;
             bool frameEos = false;
             const bool gotFrame = eng->decodeNextFrame(
-                env, false, &decodedPts, &frameEos, false, cacheFromUs,
-                -1, 250, 2000, 30000, false);
+                env, false, &decodedPts, &frameEos, false, cacheFromUs);
             eos = eos || frameEos;
             if (!gotFrame) break;
             ++decodedFrames;
@@ -1516,23 +1512,8 @@ stats[19] = eng->diagInputStatus;
                 ok = true;
                 break;
             }
+            if (frameEos) break;
         }
-        if (pts >= 0) {
-            eng->reverseRefillCursorUs = pts;
-            eng->reverseRefillLastCallUs = nowUs();
-            eng->reverseRefillPending = !ok;
-        } else if (!continueManualReverseRefill) {
-            const int64_t submittedCursorUs = std::max(
-                eng->diagLastQueuedPtsUs, eng->diagExtractorSamplePtsUs);
-            eng->reverseRefillCursorUs = submittedCursorUs;
-            eng->reverseRefillLastCallUs = nowUs();
-            eng->reverseRefillPending = submittedCursorUs >= 0;
-        } else {
-            eng->reverseRefillLastCallUs = nowUs();
-        }
-        // Finish reverse GOP refill into cache even if newer drag targets arrive.
-        // A superseded request must never present; the newest queued target can
-        // reuse these frames rather than flushing and decoding the same GOP again.
         const bool requestStillCurrent =
             eng->latestSerial.load(std::memory_order_acquire) == requestSerial;
         if (ok && requestStillCurrent) {
@@ -1541,20 +1522,25 @@ stats[19] = eng->diagInputStatus;
                 pts = renderedPts;
                 eng->lastPtsUs = renderedPts;
             } else {
+                // The decoder's current SurfaceTexture frame is the exact
+                // output that satisfied the target threshold.
                 eng->renderOesToScreen(env);
                 eng->lastPtsUs = pts;
             }
-        }
-        if (ok && requestStillCurrent) {
             eng->lastManualStepDirection = -1;
-            eng->reverseRefillPending = false;
-            eng->reverseRefillCursorUs = -1;
-            eng->reverseRefillLastCallUs = 0;
         }
+        eng->reverseRefillPending = false;
+        eng->reverseRefillCursorUs = -1;
+        eng->reverseRefillLastCallUs = 0;
+        LOGI("STEP_REVERSE_RESULT ok=%d current=%d targetUs=%lld ptsUs=%lld decoded=%d eos=%d cache=%zu queued=%d dequeued=%d inputStatus=%d outputStatus=%d",
+             ok ? 1 : 0, requestStillCurrent ? 1 : 0, (long long)target,
+             (long long)pts, decodedFrames, eos ? 1 : 0, eng->frameCache.size(),
+             eng->diagQueuedBuffers, eng->diagDequeuedBuffers,
+             eng->diagInputStatus, eng->diagOutputStatus);
         stats[0] = (ok && requestStillCurrent) ? pts : -1;
         stats[1] = nowUs() - t0;
         stats[3] = eos ? 1 : 0;
-        stats[4] = decodedFrames > 0 ? decodedFrames - 1 : (fastPlay && !eos ? -1 : 0);
+        stats[4] = decodedFrames > 0 ? decodedFrames - 1 : 0;
         stats[8] = (jlong)eng->frameCache.size();
         stats[9] = eng->diagInputWaitUs;
             stats[10] = eng->diagOutputWaitUs;
