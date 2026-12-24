@@ -1455,6 +1455,12 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeStepFrame(
         if (eng->renderCachedFrame(target, true, &cachedPts)) {
             eng->lastPtsUs = cachedPts;
             eng->lastManualStepDirection = -1;
+            // A reverse cache hit moves the visible frame but leaves the
+            // MediaCodec/Extractor cursor untouched. Playback must resync
+            // once from the frame immediately after this visible PTS.
+            eng->resumeNeedsResync = true;
+            eng->resyncTargetUs = std::max<int64_t>(
+                0, cachedPts + std::max<int64_t>(33333, eng->frameDeltaUs));
             stats[0] = cachedPts;
             stats[1] = nowUs() - t0;
             stats[7] = 1;
