@@ -579,8 +579,13 @@ public:
             return false;
         }
 
-        if (window && initEglIfNeeded(window)) {
-            ensureDecoderSurface(env);
+        if (window) {
+            if (!initEglIfNeeded(window) || !ensureDecoderSurface(env)) {
+                LOGE("Clip open failed: decoder SurfaceTexture is unavailable");
+                AMediaFormat_delete(fmt);
+                closeClipOnly();
+                return false;
+            }
         }
         AMediaFormat_setInt32(fmt, "operating-rate", (int32_t)std::lround(fps));
         AMediaFormat_setInt32(fmt, "priority", 0);
@@ -963,7 +968,15 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeAttachSurface(
     if (eng->window) ANativeWindow_release(eng->window);
     eng->window = ANativeWindow_fromSurface(env, surface);
     bool ok = eng->window && eng->initEglIfNeeded(eng->window);
-    if (ok) eng->ensureDecoderSurface(env);
+    if (ok) ok = eng->ensureDecoderSurface(env);
+    if (!ok) {
+        LOGE("Surface attach failed: native window, EGL, or decoder SurfaceTexture unavailable");
+        if (eng->eglSurface != EGL_NO_SURFACE) eng->destroyWindowSurface();
+        if (eng->window) {
+            ANativeWindow_release(eng->window);
+            eng->window = nullptr;
+        }
+    }
     return ok ? JNI_TRUE : JNI_FALSE;
 }
 
