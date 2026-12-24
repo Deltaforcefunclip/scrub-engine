@@ -1413,7 +1413,13 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 lastPlayStepWallMs = SystemClock.elapsedRealtime()
-                // Next PLAY_FRAME is driven by the fixed Choreographer 30fps deadline.
+                // Re-check the audio deadline immediately after the completed frame.
+                // This avoids losing up to one display-vsync when the decoder finishes
+                // just before the next audio presentation slot. The audio clock remains
+                // the gate, so this does not turn playback into an unpaced decode loop.
+                if (isPlaying && isPlaybackFrameDueFromAudioClock()) {
+                    runNextPlayFrame()
+                }
             }
         )
     }
