@@ -682,7 +682,13 @@ public:
                 bestIdx = i;
             }
         }
-        int64_t thresh = exact ? (frameDeltaUs / 2 + 2000) : (frameDeltaUs * 2);
+        // Reverse presentation is intentionally one-sided: select the
+        // newest cached frame at or before the requested timestamp. Its age
+        // can legitimately approach one full source-frame interval, so the
+        // forward-style half-frame exact threshold causes needless GOP flushes.
+        int64_t thresh = preferBefore
+            ? (frameDeltaUs + 3000)
+            : (exact ? (frameDeltaUs / 2 + 2000) : (frameDeltaUs * 2));
         if (bestIdx >= 0 && bestDiff <= thresh) {
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
             glViewport(0, 0, ANativeWindow_getWidth(window), ANativeWindow_getHeight(window));
