@@ -1263,6 +1263,15 @@ class MainActivity : AppCompatActivity() {
         playbackCycleMainMaxMs = 0.0
         playbackCycleHandoffTotalMs = 0.0
         playbackCycleHandoffMaxMs = 0.0
+        // Scheduler windows must never span a pause/resume boundary.
+        // Otherwise idle time is incorrectly reported as audio-gate or vsync wait.
+        playbackSchedulerSampleCount = 0
+        playbackGateWaitTotalMs = 0.0
+        playbackGateWaitMaxMs = 0.0
+        playbackVsyncWaitTotalMs = 0.0
+        playbackVsyncWaitMaxMs = 0.0
+        playbackImmediateRequests = 0
+        playbackVsyncRequests = 0
         Choreographer.getInstance().postFrameCallback(playbackFrameCallback)
     }
 
