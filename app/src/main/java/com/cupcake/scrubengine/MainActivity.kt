@@ -124,6 +124,17 @@ class MainActivity : AppCompatActivity() {
     private var playbackVsyncWaitMaxMs = 0.0
     private var playbackImmediateRequests = 0
     private var playbackVsyncRequests = 0
+    // Diagnostic-only timings for each playback cycle; never affect pacing.
+    private var playbackCycleSampleCount = 0
+    private var playbackCycleWorkerTotalMs = 0.0
+    private var playbackCycleWorkerMaxMs = 0.0
+    private var playbackCycleDispatchTotalMs = 0.0
+    private var playbackCycleDispatchMaxMs = 0.0
+    private var playbackCycleMainTotalMs = 0.0
+    private var playbackCycleMainMaxMs = 0.0
+    private var playbackCycleHandoffTotalMs = 0.0
+    private var playbackCycleHandoffMaxMs = 0.0
+    private var playbackLastCallbackFinishNs = 0L
     @Volatile private var playbackRequestInFlight = false
     private var playbackRetryPending = false
     // The first video frame after audio-ready is the resume anchor. Do not wait
@@ -1242,6 +1253,16 @@ class MainActivity : AppCompatActivity() {
         playbackFirstFramePending = true
         playbackFrameDoneNs = 0L
         playbackGateRemainingAtDoneMs = 0L
+        playbackLastCallbackFinishNs = 0L
+        playbackCycleSampleCount = 0
+        playbackCycleWorkerTotalMs = 0.0
+        playbackCycleWorkerMaxMs = 0.0
+        playbackCycleDispatchTotalMs = 0.0
+        playbackCycleDispatchMaxMs = 0.0
+        playbackCycleMainTotalMs = 0.0
+        playbackCycleMainMaxMs = 0.0
+        playbackCycleHandoffTotalMs = 0.0
+        playbackCycleHandoffMaxMs = 0.0
         Choreographer.getInstance().postFrameCallback(playbackFrameCallback)
     }
 
@@ -1290,6 +1311,10 @@ class MainActivity : AppCompatActivity() {
         val activePl = pl
         playbackRequestInFlight = true
         val playRequestNs = System.nanoTime()
+        val handoffGapMs = if (playbackLastCallbackFinishNs > 0L) {
+            (playRequestNs - playbackLastCallbackFinishNs).coerceAtLeast(0L) / 1_000_000.0
+        } else 0.0
+        val workerCompletedAtNs = java.util.concurrent.atomic.AtomicLong(0L)
         diagnostics.recordPlayRequest(playRequestNs)
         diagnostics.recordPlaybackFirstRequest(playRequestNs)
 
@@ -1304,6 +1329,7 @@ class MainActivity : AppCompatActivity() {
             fallbackSourceMs = fallbackSourceMs,
             onClipInfo = { applyClipInfoUpdate(activePl.clip.sourceKey, it) },
             onWorkerComplete = { workerResult ->
+                workerCompletedAtNs.set(System.nanoTime())
                 // Publish the native presentation PTS before opening the request gate.
                 // The main-thread Choreographer may run before onResult is delivered;
                 // without this early publication it can evaluate the audio gate against
@@ -1314,7 +1340,8 @@ class MainActivity : AppCompatActivity() {
                 playbackRequestInFlight = false
             },
             onResult = { res ->
-                diagnostics.recordPlaybackNativeCallback(System.nanoTime())
+                val callbackStartNs = System.nanoTime()
+                diagnostics.recordPlaybackNativeCallback(callbackStartNs)
                 diagnostics.tracePlayStepCallback(!isPlaying)
                 if (!isPlaying) return@stepFrameInClip
                 diagnostics.recordPlaybackQueue(res.playbackReadyDepth, res.playbackQueueUnderflows, res.playbackPreparedFrames, res.playbackPresentedFrames)
@@ -1444,6 +1471,16 @@ class MainActivity : AppCompatActivity() {
 
                 lastPlayStepWallMs = SystemClock.elapsedRealtime()
                 val completedNs = System.nanoTime()
+                val workerDoneNs = workerCompletedAtNs.get()
+                if (workerDoneNs > 0L) {
+                    recordPlaybackCycleSample(
+                        workerMs = (workerDoneNs - playRequestNs).coerceAtLeast(0L) / 1_000_000.0,
+                        dispatchMs = (callbackStartNs - workerDoneNs).coerceAtLeast(0L) / 1_000_000.0,
+                        mainMs = (completedNs - callbackStartNs).coerceAtLeast(0L) / 1_000_000.0,
+                        handoffMs = handoffGapMs
+                    )
+                }
+                playbackLastCallbackFinishNs = completedNs
                 val audioNowMs = playbackAudio.clockPositionMs()
                 val nextPtsMs = lastPlaybackSourcePtsMs + PLAYBACK_FRAME_INTERVAL_MS
                 val remainingMs = if (audioNowMs >= 0L) {
@@ -1462,6 +1499,43 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         )
+    }
+
+    private fun recordPlaybackCycleSample(
+        workerMs: Double,
+        dispatchMs: Double,
+        mainMs: Double,
+        handoffMs: Double
+    ) {
+        playbackCycleSampleCount++
+        playbackCycleWorkerTotalMs += workerMs
+        playbackCycleWorkerMaxMs = maxOf(playbackCycleWorkerMaxMs, workerMs)
+        playbackCycleDispatchTotalMs += dispatchMs
+        playbackCycleDispatchMaxMs = maxOf(playbackCycleDispatchMaxMs, dispatchMs)
+        playbackCycleMainTotalMs += mainMs
+        playbackCycleMainMaxMs = maxOf(playbackCycleMainMaxMs, mainMs)
+        playbackCycleHandoffTotalMs += handoffMs
+        playbackCycleHandoffMaxMs = maxOf(playbackCycleHandoffMaxMs, handoffMs)
+        if (playbackCycleSampleCount >= 30) {
+            val n = playbackCycleSampleCount.toDouble()
+            diagnostics.recordInfo(
+                "PLAY_CYCLE",
+                "samples=$playbackCycleSampleCount " +
+                    "workerAvg=\${"%.1f".format(playbackCycleWorkerTotalMs / n)}ms workerMax=\${"%.1f".format(playbackCycleWorkerMaxMs)}ms " +
+                    "dispatchAvg=\${"%.1f".format(playbackCycleDispatchTotalMs / n)}ms dispatchMax=\${"%.1f".format(playbackCycleDispatchMaxMs)}ms " +
+                    "mainWorkAvg=\${"%.1f".format(playbackCycleMainTotalMs / n)}ms mainWorkMax=\${"%.1f".format(playbackCycleMainMaxMs)}ms " +
+                    "handoffAvg=\${"%.1f".format(playbackCycleHandoffTotalMs / n)}ms handoffMax=\${"%.1f".format(playbackCycleHandoffMaxMs)}ms"
+            )
+            playbackCycleSampleCount = 0
+            playbackCycleWorkerTotalMs = 0.0
+            playbackCycleWorkerMaxMs = 0.0
+            playbackCycleDispatchTotalMs = 0.0
+            playbackCycleDispatchMaxMs = 0.0
+            playbackCycleMainTotalMs = 0.0
+            playbackCycleMainMaxMs = 0.0
+            playbackCycleHandoffTotalMs = 0.0
+            playbackCycleHandoffMaxMs = 0.0
+        }
     }
 
     private fun recordPlaybackSchedulerSample(gateWaitMs: Double, vsyncWaitMs: Double, immediate: Boolean) {
