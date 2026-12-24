@@ -161,8 +161,13 @@ class NativeScrubEngine : CupcakeScrubEngine {
                     latch.countDown()
                 }
             }
-            latch.await(timeoutMs, TimeUnit.MILLISECONDS)
-        } catch (_: Exception) {}
+            val completed = latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+            if (!completed) {
+                Log.e(TAG, "SURFACE_DETACH_TIMEOUT timeoutMs=$timeoutMs; native detach remains queued on the owner worker")
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "SURFACE_DETACH_FAILED err=${e.message}", e)
+        }
     }
 
     private fun switchSourceLocked(
