@@ -102,7 +102,11 @@ class MainActivity : AppCompatActivity() {
         }
     }
     private val audioSyncRunnable = Runnable {
-        if (isPlaying) return@Runnable
+        // A delayed paused sync must never interrupt audio startup after the user taps Play.
+        if (isPlaying || playbackStartPending) {
+            diagnostics.recordInfo("AUDIO_SYNC_SKIPPED", "reason=playback_start_pending")
+            return@Runnable
+        }
         val active = findPlacement(playheadMs) ?: return@Runnable
         val sourceMs = (active.clip.sourceInMs + (playheadMs - active.timelineStartMs))
             .coerceIn(active.clip.sourceInMs, active.clip.sourceOutMs)
@@ -112,6 +116,9 @@ class MainActivity : AppCompatActivity() {
     // Invalidates worker callbacks that belong to a playback session stopped by pause/resume.
     @Volatile private var playbackSessionGeneration = 0L
     private var playbackStartPending = false
+    // A released frame-step may still be decoding; sync audio only after its final frame lands.
+    private var stepRequestInFlight = false
+    private var stepAudioSyncPending = false
     private var playbackPendingRetries = 0
     private var holdDirection = 0
     private var lastPlayStepWallMs = 0L
@@ -1103,12 +1110,14 @@ class MainActivity : AppCompatActivity() {
             MotionEvent.ACTION_UP -> {
                 v.isPressed = false
                 stopHold()
+                requestFinalStepAudioSync()
                 v.performClick()
                 return true
             }
             MotionEvent.ACTION_CANCEL -> {
                 v.isPressed = false
                 stopHold()
+                requestFinalStepAudioSync()
                 return true
             }
         }
@@ -1125,6 +1134,14 @@ class MainActivity : AppCompatActivity() {
     private fun stopHold() {
         holdDirection = 0
         handler.removeCallbacks(stepRunnable)
+    }
+
+    private fun requestFinalStepAudioSync() {
+        if (stepRequestInFlight) {
+            stepAudioSyncPending = true
+        } else {
+            scheduleAudioSync(60L)
+        }
     }
 
     private fun runNextHoldStep() {
@@ -1157,6 +1174,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val activePl = pl
+        stepRequestInFlight = true
         eng.stepFrameInClip(
             context = this,
             sourceKey = activePl.clip.sourceKey,
@@ -1165,6 +1183,7 @@ class MainActivity : AppCompatActivity() {
             fallbackSourceMs = fallbackSourceMs,
             onClipInfo = { applyClipInfoUpdate(activePl.clip.sourceKey, it) },
             onResult = { res ->
+                stepRequestInFlight = false
                 val outSourceMs = res.renderedPtsMs
                 val crossedOutForward = dir > 0 && (res.isEos || outSourceMs >= activePl.clip.sourceOutMs - 2L)
                 val crossedOutBackward = dir < 0 && outSourceMs >= 0L && outSourceMs <= activePl.clip.sourceInMs + 2L
@@ -1204,6 +1223,11 @@ class MainActivity : AppCompatActivity() {
                     clipName = activePl.clip.displayName
                 )
                 updateDiagDot()
+
+                if (stepAudioSyncPending && holdDirection == 0) {
+                    stepAudioSyncPending = false
+                    scheduleAudioSync(60L)
+                }
 
                 if (holdDirection != dir || (!res.success && !crossedOutForward && !crossedOutBackward)) {
                     stopHold()
@@ -1261,6 +1285,10 @@ class MainActivity : AppCompatActivity() {
         val active = findPlacement(playheadMs) ?: return
         val sourceMs = (active.clip.sourceInMs + (playheadMs - active.timelineStartMs))
             .coerceIn(active.clip.sourceInMs, active.clip.sourceOutMs)
+        // A scrub/step may have queued a delayed paused sync. Cancel it before audio startup.
+        handler.removeCallbacks(audioSyncRunnable)
+        stepAudioSyncPending = false
+        diagnostics.recordInfo("AUDIO_SYNC_CANCELLED", "reason=play_tap")
         playbackStartPending = true
         diagnostics.recordPlaybackPlayTap(System.nanoTime())
         btnPlay.setIconType(IconView.Type.PAUSE)
@@ -1633,7 +1661,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun scheduleAudioSync(delayMs: Long = 80L) {
         handler.removeCallbacks(audioSyncRunnable)
-        if (!isPlaying) handler.postDelayed(audioSyncRunnable, delayMs.coerceAtLeast(0L))
+        if (!isPlaying && !playbackStartPending) {
+            handler.postDelayed(audioSyncRunnable, delayMs.coerceAtLeast(0L))
+        }
     }
 
     private fun stopAllMotion() {
