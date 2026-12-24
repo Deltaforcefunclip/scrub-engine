@@ -1065,12 +1065,17 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
         bool eos = false;
         bool reachedTarget = false;
         int decodedFrames = 0;
-        while (decodedFrames < 180) {
+        // Reverse GOP refill is opportunistic: cap the whole request, not
+        // each decoded frame, so a long GOP cannot monopolize the scrub worker.
+        const int64_t refillDeadlineUs = nowUs() + 120000;
+        while (decodedFrames < 180 &&
+               nowUs() < refillDeadlineUs &&
+               eng->latestSerial.load(std::memory_order_acquire) == serial) {
             int64_t framePts = -1;
             bool frameEos = false;
             const bool gotFrame = eng->decodeNextFrame(
                 env, false, &framePts, &frameEos, false, cacheFromUs,
-                -1, 250, 2000, 0, true);
+                -1, 250, 2000, 30000, false);
             eos = eos || frameEos;
             if (!gotFrame) break;
             ++decodedFrames;
@@ -1373,12 +1378,17 @@ stats[19] = eng->diagInputStatus;
         bool eos = false;
         bool ok = false;
         int decodedFrames = 0;
-        while (decodedFrames < 180) {
+        // Bound the entire reverse refill and stop promptly when a newer
+        // pointer target supersedes this one. Partial GOP frames remain cached.
+        const int64_t refillDeadlineUs = nowUs() + 120000;
+        while (decodedFrames < 180 &&
+               nowUs() < refillDeadlineUs &&
+               eng->latestSerial.load(std::memory_order_acquire) == requestSerial) {
             int64_t decodedPts = -1;
             bool frameEos = false;
             bool gotFrame = eng->decodeNextFrame(
                 env, false, &decodedPts, &frameEos, false, cacheFromUs,
-                -1, 250, 2000, 0, true);
+                -1, 250, 2000, 30000, false);
             if (!gotFrame) {
                           eos = frameEos;
                           break;
