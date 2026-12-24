@@ -1078,14 +1078,16 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
         // Reverse GOP refill is opportunistic: cap the whole request, not
         // each decoded frame, so a long GOP cannot monopolize the scrub worker.
         const int64_t refillDeadlineUs = nowUs() + 120000;
-        while (decodedFrames < 180 &&
-               nowUs() < refillDeadlineUs &&
-               eng->latestSerial.load(std::memory_order_acquire) == serial) {
+        // A GOP refill must survive pointer supersession: otherwise each
+        // 50ms reverse sample cancels the decoder before it reaches the target,
+        // so the cache never warms and every frame request flushes again.
+        // Keep this bounded to 120ms; only the newest serial may present below.
+        while (decodedFrames < 180 && nowUs() < refillDeadlineUs) {
             int64_t framePts = -1;
             bool frameEos = false;
             const bool gotFrame = eng->decodeNextFrame(
                 env, false, &framePts, &frameEos, false, cacheFromUs,
-                -1, 250, 2000, 30000, false);
+                -1, 250, 2000, 30000, true);
             eos = eos || frameEos;
             if (!gotFrame) break;
             ++decodedFrames;

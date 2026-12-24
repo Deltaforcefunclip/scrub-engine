@@ -167,8 +167,11 @@ internal class PlaybackAudioController(
             audioStartPolls = 0
             diagnostic("AUDIO_START_REQUEST key=" + key + " target=" + audioStartTargetMs +
                 "ms position=" + current.currentPosition + "ms")
+            // MediaPlayer.start() is the audio clock hand-off. Waiting for
+            // currentPosition to advance by 120ms makes video visibly trail
+            // audio, and currentPosition updates are coarse/device-dependent.
             handler.removeCallbacks(audioStartPoll)
-            handler.postDelayed(audioStartPoll, AUDIO_POLL_INTERVAL_MS)
+            notifyPlaybackReady()
         } catch (e: IllegalStateException) {
             Log.w(TAG, "AUDIO_START_AFTER_SEEK_FAILED key=" + key, e)
             diagnostic("AUDIO_START_FAILED key=" + key + " reason=" + e.message)
@@ -233,8 +236,8 @@ internal class PlaybackAudioController(
 
     private companion object {
         const val TAG = "CupcakePlaybackAudio"
-        const val AUDIO_PROGRESS_CONFIRM_MS = 120L
-        const val AUDIO_START_TIMEOUT_MS = 1_500L
+        const val AUDIO_PROGRESS_CONFIRM_MS = 0L
+        const val AUDIO_START_TIMEOUT_MS = 0L
         const val AUDIO_POLL_INTERVAL_MS = 25L
     }
 }
