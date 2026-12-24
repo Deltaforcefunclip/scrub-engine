@@ -1110,6 +1110,18 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
     // flick target when intermediate previews fail; using lastPtsUs as a
     // proximity gate caused every following pointer sample to flush the
     // decoder again before the in-flight GOP could catch up.
+    // On finger release, compare the landing target with the real decoder
+    // cursor, not the last preview PTS. If the flick decoder is still more
+    // than 250ms behind, restart from the preceding sync sample of the landing
+    // GOP. This avoids carrying a stale preview GOP across a large final jump.
+    const int64_t decoderCursorUs = std::max(
+        eng->diagLastQueuedPtsUs, eng->diagExtractorSamplePtsUs);
+    const bool settleNeedsLandingGop =
+        mode == MODE_SETTLE_EXACT &&
+        eng->scrubForwardSeekPending &&
+        decoderCursorUs >= 0 &&
+        targetUs > decoderCursorUs + 250000;
+
     const bool forwardTargetJump =
         mode == MODE_FAST_SWIPE &&
         eng->scrubForwardSeekPending &&
@@ -1130,6 +1142,7 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
     // Reverse cache misses still seek to the preceding sync frame.
     bool doFlush = !continueForwardSeek &&
         (forceFlush || eng->needsResync || reverseTarget || forwardTargetJump ||
+         settleNeedsLandingGop ||
          (eng->lastPtsUs >= 0 && targetUs - eng->lastPtsUs > 1500000));
     if (doFlush) {
         // During a fast forward flick, start from the nearest sync point rather
@@ -1140,6 +1153,11 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
             ? AMEDIAEXTRACTOR_SEEK_CLOSEST_SYNC
             : AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC;
         AMediaExtractor_seekTo(eng->extractor, targetUs, seekMode);
+        if (settleNeedsLandingGop) {
+            LOGI("SCRUB_SETTLE_LANDING_GOP targetUs=%lld decoderCursorUs=%lld gapUs=%lld seek=PREVIOUS_SYNC",
+                 (long long)targetUs, (long long)decoderCursorUs,
+                 (long long)(targetUs - decoderCursorUs));
+        }
         AMediaCodec_flush(eng->codec);
         eng->inputEos = false;
         eng->outputEos = false;
