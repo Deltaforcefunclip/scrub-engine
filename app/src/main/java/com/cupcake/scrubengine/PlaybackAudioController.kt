@@ -256,9 +256,6 @@ internal class PlaybackAudioController(
         seekTargetSourceMs = -1L
         lastSyncedSourceMs = -1L
         lastDriftCheckWallMs = 0L
-        lastDriftResyncWallMs = 0L
-        driftCandidateSign = 0
-        driftCandidateCount = 0
         shouldPlay = false
         handler.removeCallbacks(audioStartPoll)
         try {
