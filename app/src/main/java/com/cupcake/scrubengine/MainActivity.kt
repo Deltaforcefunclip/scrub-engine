@@ -2594,7 +2594,8 @@ stage("Main callback wait", pipelineSnap.map { it.callbackWaitMs })
         // A fast flick uses sparse previews early, then denser samples near
         // landing so the final part can transition from FAST to NORMAL scrubbing.
         private val flingPreviewFractions = floatArrayOf(
-            0.10f, 0.30f, 0.52f, 0.68f, 0.78f, 0.86f, 0.92f, 0.96f, 0.985f, 0.997f
+            0.10f, 0.30f, 0.52f, 0.68f,
+            0.78f, 0.86f, 0.92f, 0.96f, 0.98f, 0.99f, 0.995f, 0.998f, 0.9995f
         )
         private var flingStartX = 0
         private var flingFinalX = 0
@@ -2806,12 +2807,12 @@ stage("Main callback wait", pipelineSnap.map { it.callbackWaitMs })
             val candidateMs = (candidateX / pxPerMs)
                 .roundToLong().coerceIn(0L, totalDurationMs)
             if (candidateMs != lastEmittedMs) {
-                // Keep long-distance movement lightweight. Once the fling has
-                // covered 78% of its predicted travel, switch to NORMAL_DRAG
-                // so the increasingly close landing candidates are decoded
-                // with the regular scrub path rather than coarse fast previews.
+                // Keep long-distance movement lightweight. Near landing,
+                // use SLOW_DRAG: its tight cache lookup gives precise, low-cost
+                // previews, while NORMAL_DRAG can trigger expensive GOP seeks.
+                // The final exact request is still issued by finishFling().
                 val landingMode = if (fraction >= 0.78f) {
-                    ScrubMode.NORMAL_DRAG
+                    ScrubMode.SLOW_DRAG
                 } else {
                     mode
                 }
