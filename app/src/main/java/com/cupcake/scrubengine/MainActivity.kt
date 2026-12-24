@@ -1652,7 +1652,7 @@ class MainActivity : AppCompatActivity() {
                     "workerAvg=${"%.1f".format(playbackCycleWorkerTotalMs / n)}ms workerMax=${"%.1f".format(playbackCycleWorkerMaxMs)}ms " +
                     "dispatchAvg=${"%.1f".format(playbackCycleDispatchTotalMs / n)}ms dispatchMax=${"%.1f".format(playbackCycleDispatchMaxMs)}ms " +
                     "mainWorkAvg=${"%.1f".format(playbackCycleMainTotalMs / n)}ms mainWorkMax=${"%.1f".format(playbackCycleMainMaxMs)}ms " +
-                    "handoffAvg=${"%.1f".format(playbackCycleHandoffTotalMs / n)}ms handoffMax=${"%.1f".format(playbackCycleHandoffMaxMs)}ms"
+                    "requestGapAvg=${"%.1f".format(playbackCycleHandoffTotalMs / n)}ms requestGapMax=${"%.1f".format(playbackCycleHandoffMaxMs)}ms"
             )
             playbackCycleSampleCount = 0
             playbackCycleWorkerTotalMs = 0.0
@@ -1679,7 +1679,7 @@ class MainActivity : AppCompatActivity() {
                 "PLAY_SCHEDULER",
                 "samples=$playbackSchedulerSampleCount gateAvg=${"%.1f".format(playbackGateWaitTotalMs / n)}ms " +
                     "gateMax=${"%.1f".format(playbackGateWaitMaxMs)}ms vsyncAvg=${"%.1f".format(playbackVsyncWaitTotalMs / n)}ms " +
-                    "vsyncMax=${"%.1f".format(playbackVsyncWaitMaxMs)}ms immediate=$playbackImmediateRequests choreographer=$playbackVsyncRequests"
+                    "vsyncMax=${"%.1f".format(playbackVsyncWaitMaxMs)}ms immediate=$playbackImmediateRequests choreographer=$playbackVsyncRequests (gate/vsync=estimasi dari interval callback)"
             )
             playbackSchedulerSampleCount = 0
             playbackGateWaitTotalMs = 0.0
@@ -2522,6 +2522,14 @@ class MainActivity : AppCompatActivity() {
         }
 
         private val events = ArrayList<MetricEvent>(512)
+        // Keep transition/scheduler traces separately from the general event ring.
+        // These few records are the key evidence for diagnosing rare first-frame stalls.
+        private val criticalTraceEvents = ArrayList<MetricEvent>(120)
+        private val criticalTraceTags = setOf(
+            "PLAY_START_TRACE", "PLAY_AUDIO_READY_TRACE", "PLAY_FIRST_FRAME_TRACE",
+            "PLAY_GATE_WAIT", "PLAY_RETRY", "PLAY_RETRY_RESULT", "PLAY_CYCLE", "PLAY_SCHEDULER"
+        )
+        private val maxCriticalTraceEvents = 120
         private val maxEvents = 400
         private val timeFmt = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
         private var playLoopEntries = 0L
@@ -2587,6 +2595,7 @@ class MainActivity : AppCompatActivity() {
         fun reset() {
             synchronized(lock) {
                 events.clear()
+                criticalTraceEvents.clear()
                 playLoopEntries = 0L
                 playStepRequests = 0L
                 playStepCallbacks = 0L
@@ -2697,6 +2706,10 @@ class MainActivity : AppCompatActivity() {
             synchronized(lock) {
                 if (events.size >= maxEvents) events.removeAt(0)
                 events.add(e)
+                if (e.bucket in criticalTraceTags) {
+                    if (criticalTraceEvents.size >= maxCriticalTraceEvents) criticalTraceEvents.removeAt(0)
+                    criticalTraceEvents.add(e)
+                }
             }
         }
 
@@ -2710,6 +2723,7 @@ class MainActivity : AppCompatActivity() {
             presentationDiag: LongArray? = null
         ): String {
             val snap = synchronized(lock) { events.toList() }
+            val criticalTraceSnap = synchronized(lock) { criticalTraceEvents.toList() }
             val pipelineSnap = synchronized(pipelineEvents) { pipelineEvents.toList() }
             val pauseSnap = synchronized(pauseEvents) { pauseEvents.toList() }
             val sb = StringBuilder()
@@ -2719,6 +2733,16 @@ class MainActivity : AppCompatActivity() {
             val uniqueSources = clips.map { it.sourceKey }.distinct().size
             sb.appendLine("Proyek: ${clips.size} klip ($uniqueSources file unik) | Split: $splitCount | Overlay: ${overlays.size} | Durasi: ${totalDurationMs}ms | Playhead: ${playheadMs}ms")
             sb.appendLine("Mode aktif: ${forcedMode?.label ?: "AUTO (Deteksi Kecepatan)"}")
+            sb.appendLine()
+            sb.appendLine("[TRACE TRANSISI PLAYBACK & SCHEDULER]")
+            if (criticalTraceSnap.isEmpty()) {
+                sb.appendLine("  Belum ada trace transisi/scheduler.")
+            } else {
+                sb.appendLine("  Disimpan terpisah dari event umum (maks. $maxCriticalTraceEvents), agar trace awal tidak hilang saat log ramai.")
+                criticalTraceSnap.forEach { e ->
+                    sb.appendLine("  ${e.timeWall} ${e.bucket}: ${e.note}")
+                }
+            }
             sb.appendLine()
 
             sb.appendLine("[RINGKASAN KLIP]")
