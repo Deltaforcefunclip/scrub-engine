@@ -116,6 +116,11 @@ class MainActivity : AppCompatActivity() {
     // Invalidates worker callbacks that belong to a playback session stopped by pause/resume.
     @Volatile private var playbackSessionGeneration = 0L
     private var playbackStartPending = false
+    // Diagnostic-only classification of the action immediately preceding Play.
+    private var playbackTransitionOrigin = "initial"
+    private var playbackTapNs = 0L
+    private var playbackAudioReadyNs = 0L
+    private var playbackFirstFrameTraceLogged = false
     // A released frame-step may still be decoding; sync audio only after its final frame lands.
     private var stepRequestInFlight = false
     private var stepAudioSyncPending = false
@@ -556,6 +561,7 @@ class MainActivity : AppCompatActivity() {
                 scrubTimelineTo(playheadMs, ScrubMode.SETTLE_EXACT, recordDiag = true)
             }
             onDragStart = {
+                playbackTransitionOrigin = "scrub"
                 stopAllMotion()
                 lastScrubTimelineMs = playheadMs
             }
@@ -1101,6 +1107,7 @@ class MainActivity : AppCompatActivity() {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 if (!v.isEnabled) return false
+                playbackTransitionOrigin = "step"
                 v.isPressed = true
                 stopPlayback()
                 timelineView.stopFling()
@@ -1262,7 +1269,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun togglePlayback() {
         if (isPlaying || playbackStartPending) {
-            if (isPlaying) diagnostics.recordPlaybackPause(System.nanoTime())
+            if (isPlaying) {
+                playbackTransitionOrigin = "pause"
+                diagnostics.recordPlaybackPause(System.nanoTime())
+            }
             stopPlayback()
             scheduleAudioSync(80L)
             return
@@ -1290,12 +1300,21 @@ class MainActivity : AppCompatActivity() {
         stepAudioSyncPending = false
         diagnostics.recordInfo("AUDIO_SYNC_CANCELLED", "reason=play_tap")
         playbackStartPending = true
-        diagnostics.recordPlaybackPlayTap(System.nanoTime())
+        playbackTapNs = System.nanoTime()
+        playbackAudioReadyNs = 0L
+        playbackFirstFrameTraceLogged = false
+        diagnostics.recordInfo("PLAY_START_TRACE", "origin=$playbackTransitionOrigin playhead=${playheadMs}ms")
+        diagnostics.recordPlaybackPlayTap(playbackTapNs)
         btnPlay.setIconType(IconView.Type.PAUSE)
         playbackAudio.play(active.clip.sourceKey, active.clip.uri, sourceMs) {
             handler.post {
                 if (!playbackStartPending) return@post
-                diagnostics.recordPlaybackAudioReady(System.nanoTime())
+                playbackAudioReadyNs = System.nanoTime()
+                diagnostics.recordInfo(
+                    "PLAY_AUDIO_READY_TRACE",
+                    "origin=$playbackTransitionOrigin tapToReadyMs=${if (playbackTapNs > 0L) (playbackAudioReadyNs - playbackTapNs) / 1_000_000.0 else -1.0}"
+                )
+                diagnostics.recordPlaybackAudioReady(playbackAudioReadyNs)
                 playbackStartPending = false
                 beginPlaybackAfterAudioReady()
             }
@@ -1473,6 +1492,19 @@ class MainActivity : AppCompatActivity() {
                     // source PTS presented by the video decoder.
                     playbackAudio.syncToVideoPosition(activePl.clip.sourceKey, outSourceMs)
                     if (res.presentedAtNs > 0L) {
+                        if (!playbackFirstFrameTraceLogged) {
+                            playbackFirstFrameTraceLogged = true
+                            val callbackToPresentMs = (res.presentedAtNs - callbackStartNs) / 1_000_000.0
+                            val tapToPresentMs = if (playbackTapNs > 0L) (res.presentedAtNs - playbackTapNs) / 1_000_000.0 else -1.0
+                            val readyToPresentMs = if (playbackAudioReadyNs > 0L) (res.presentedAtNs - playbackAudioReadyNs) / 1_000_000.0 else -1.0
+                            diagnostics.recordInfo(
+                                "PLAY_FIRST_FRAME_TRACE",
+                                "origin=$playbackTransitionOrigin pts=${outSourceMs}ms tapToPresent=${"%.1f".format(tapToPresentMs)}ms " +
+                                    "readyToPresent=${"%.1f".format(readyToPresentMs)}ms callbackToPresent=${"%.1f".format(callbackToPresentMs)}ms " +
+                                    "native=${"%.1f".format(res.nativeWallMs)}ms queue=${"%.1f".format(res.workerQueueMs)}ms " +
+                                    "callbackWait=${"%.1f".format(res.mainCallbackWaitMs)}ms"
+                            )
+                        }
                         diagnostics.recordPlaybackPresented(res.presentedAtNs)
                         diagnostics.recordPresentedFrame(res.presentedAtNs, res.decodedFrames, outSourceMs)
                     }
