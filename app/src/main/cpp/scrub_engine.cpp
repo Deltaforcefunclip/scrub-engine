@@ -206,6 +206,8 @@ public:
     int32_t diagResumeFailures = 0;
     int64_t diagResumeTargetUs = -1;
     int64_t diagResumeFirstOutputPtsUs = -1;
+    int64_t diagResumeFirstEligiblePtsUs = -1;
+    bool diagResumeFirstPresentedLogged = false;
     int32_t diagInputStatus = -999;
     int32_t diagOutputStatus = -999;
     int32_t diagQueuedBuffers = 0;
@@ -446,6 +448,12 @@ public:
         diagLastPresentDurationUs = nowUs() - renderStartUs;
         diagMaxPresentDurationUs = std::max(diagMaxPresentDurationUs, diagLastPresentDurationUs);
         *outPtsUs = frame.ptsUs;
+        if (!diagResumeFirstPresentedLogged && diagResumeTargetUs >= 0 &&
+            frame.ptsUs + frameDeltaUs / 2 >= diagResumeTargetUs) {
+            diagResumeFirstPresentedLogged = true;
+            LOGI("RESUME_FIRST_PRESENTED_FRAME ptsUs=%lld targetUs=%lld",
+                 (long long)frame.ptsUs, (long long)diagResumeTargetUs);
+        }
         // The current consumer is synchronous: eglSwapBuffers has returned and
         // no other context can reference this texture. A future threaded
         // consumer must replace this point with an explicit GPU fence/release.
@@ -819,9 +827,12 @@ public:
         diagOutputWaitUs = std::max<int64_t>(diagOutputWaitUs, nowUs() - outputWaitStartUs);
         if (outIdx == AMEDIACODEC_INFO_TRY_AGAIN_LATER) ++diagOutputTimeouts;
         if (outIdx >= 0) {
-                      if (info.size > 0 && diagResumeFirstOutputPtsUs < 0) {
-                          diagResumeFirstOutputPtsUs = info.presentationTimeUs;
-                      }
+                if (info.size > 0 && diagResumeFirstOutputPtsUs < 0) {
+                diagResumeFirstOutputPtsUs = info.presentationTimeUs;
+                LOGI("RESUME_FIRST_DECODER_OUTPUT ptsUs=%lld targetUs=%lld",
+                     (long long)diagResumeFirstOutputPtsUs,
+                     (long long)diagResumeTargetUs);
+            }
             const int64_t currentSerial = activeStepSerial.load(std::memory_order_relaxed);
             if (!ignoreSerialCancellation && currentSerial >= 0 && latestSerial.load(std::memory_order_relaxed) != currentSerial) {
                 AMediaCodec_releaseOutputBuffer(codec, outIdx, false);
@@ -834,6 +845,14 @@ public:
             bool render = info.size > 0 &&
                 (presentAtOrAfterUs < 0 ||
                  info.presentationTimeUs + frameDeltaUs / 2 >= presentAtOrAfterUs);
+            if (render && diagResumeFirstEligiblePtsUs < 0 &&
+                diagResumeTargetUs >= 0 &&
+                info.presentationTimeUs + frameDeltaUs / 2 >= diagResumeTargetUs) {
+                diagResumeFirstEligiblePtsUs = info.presentationTimeUs;
+                LOGI("RESUME_FIRST_ELIGIBLE_FRAME ptsUs=%lld targetUs=%lld",
+                     (long long)diagResumeFirstEligiblePtsUs,
+                     (long long)diagResumeTargetUs);
+            }
             const int64_t releaseStartUs = nowUs();
             AMediaCodec_releaseOutputBuffer(codec, outIdx, render);
             diagReleaseUs += nowUs() - releaseStartUs;
@@ -1398,6 +1417,8 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeStepFrame(
         ++eng->diagResumeAttempts;
         eng->diagResumeTargetUs = eng->resumeCatchupTargetUs;
         eng->diagResumeFirstOutputPtsUs = -1;
+        eng->diagResumeFirstEligiblePtsUs = -1;
+        eng->diagResumeFirstPresentedLogged = false;
     }
     // A cache hit changes the displayed frame without moving MediaCodec.
     // Flush/seek exactly once, immediately before playback queue priming.
@@ -1454,41 +1475,60 @@ stats[19] = eng->diagInputStatus;
     env->SetLongArrayRegion(outStats, 0, 37, stats);
             return JNI_TRUE;
         }
-        // Refill the GOP forward to the exact reverse target. Returning the first
-        // sync frame caused visible jumps (for example 2.15s -> 2.00s -> 0s).
-        AMediaExtractor_seekTo(eng->extractor, target, AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC);
-        AMediaCodec_flush(eng->codec);
-        eng->inputEos = false;
-        eng->outputEos = false;
-        stats[2] = 1;
+        // Manual reverse stepping shares the reverse-GOP refill cursor with
+        // reverse scrubbing. A 120ms slice may end before the requested frame;
+        // preserve that progress so the next step continues instead of seeking
+        // and flushing the same GOP prefix again.
+        const bool continueManualReverseRefill =
+            eng->reverseRefillPending &&
+            eng->reverseRefillCursorUs >= 0 &&
+            target > eng->reverseRefillCursorUs + eng->frameDeltaUs / 2 &&
+            target <= eng->reverseRefillCursorUs + 10000000 &&
+            nowUs() - eng->reverseRefillLastCallUs <= 500000;
+        if (!continueManualReverseRefill) {
+            AMediaExtractor_seekTo(eng->extractor, target, AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC);
+            AMediaCodec_flush(eng->codec);
+            eng->inputEos = false;
+            eng->outputEos = false;
+            stats[2] = 1;
+            eng->reverseRefillCursorUs = -1;
+        }
         const int64_t cacheFromUs = std::max<int64_t>(
             0, target - (int64_t)(eng->maxCacheFrames - 1) * eng->frameDeltaUs);
         int64_t pts = -1;
         bool eos = false;
         bool ok = false;
         int decodedFrames = 0;
-        // Bound the entire reverse refill and stop promptly when a newer
-        // pointer target supersedes this one. Partial GOP frames remain cached.
         const int64_t refillDeadlineUs = nowUs() + 120000;
         while (decodedFrames < 180 &&
                nowUs() < refillDeadlineUs &&
                eng->latestSerial.load(std::memory_order_acquire) == requestSerial) {
             int64_t decodedPts = -1;
             bool frameEos = false;
-            bool gotFrame = eng->decodeNextFrame(
+            const bool gotFrame = eng->decodeNextFrame(
                 env, false, &decodedPts, &frameEos, false, cacheFromUs,
                 -1, 250, 2000, 30000, false);
-            if (!gotFrame) {
-                          eos = frameEos;
-                          break;
-                      }
+            eos = eos || frameEos;
+            if (!gotFrame) break;
             ++decodedFrames;
             pts = decodedPts;
-            eos = frameEos;
             if (decodedPts + eng->frameDeltaUs / 2 >= target) {
                 ok = true;
                 break;
             }
+        }
+        if (pts >= 0) {
+            eng->reverseRefillCursorUs = pts;
+            eng->reverseRefillLastCallUs = nowUs();
+            eng->reverseRefillPending = !ok;
+        } else if (!continueManualReverseRefill) {
+            const int64_t submittedCursorUs = std::max(
+                eng->diagLastQueuedPtsUs, eng->diagExtractorSamplePtsUs);
+            eng->reverseRefillCursorUs = submittedCursorUs;
+            eng->reverseRefillLastCallUs = nowUs();
+            eng->reverseRefillPending = submittedCursorUs >= 0;
+        } else {
+            eng->reverseRefillLastCallUs = nowUs();
         }
         // Finish reverse GOP refill into cache even if newer drag targets arrive.
         // A superseded request must never present; the newest queued target can
@@ -1505,7 +1545,12 @@ stats[19] = eng->diagInputStatus;
                 eng->lastPtsUs = pts;
             }
         }
-        if (ok && requestStillCurrent) eng->lastManualStepDirection = -1;
+        if (ok && requestStillCurrent) {
+            eng->lastManualStepDirection = -1;
+            eng->reverseRefillPending = false;
+            eng->reverseRefillCursorUs = -1;
+            eng->reverseRefillLastCallUs = 0;
+        }
         stats[0] = (ok && requestStillCurrent) ? pts : -1;
         stats[1] = nowUs() - t0;
         stats[3] = eos ? 1 : 0;
