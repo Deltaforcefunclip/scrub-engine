@@ -1240,6 +1240,8 @@ class MainActivity : AppCompatActivity() {
         playbackRequestInFlight = false
         playbackRetryPending = false
         playbackFirstFramePending = true
+        playbackFrameDoneNs = 0L
+        playbackGateRemainingAtDoneMs = 0L
         Choreographer.getInstance().postFrameCallback(playbackFrameCallback)
     }
 
@@ -1259,6 +1261,8 @@ class MainActivity : AppCompatActivity() {
         playbackRequestInFlight = false
         playbackRetryPending = false
         playbackFirstFramePending = false
+        playbackFrameDoneNs = 0L
+        playbackGateRemainingAtDoneMs = 0L
         btnPlay.setIconType(IconView.Type.PLAY)
     }
 
