@@ -2604,6 +2604,8 @@ stage("Main callback wait", pipelineSnap.map { it.callbackWaitMs })
         private var flingPreviewCount = 0
         private var flingCrossedCount = 0
         private var lastLandingPreviewAtMs = 0L
+        private var flingStartedAtMs = 0L
+        private var estimatedFlingDurationMs = 0L
 
         private var trimClipId: String? = null
         private var trimSide: Int = 0 // -1 left, +1 right
@@ -2816,8 +2818,9 @@ stage("Main callback wait", pipelineSnap.map { it.callbackWaitMs })
         }
 
         private fun emitLandingTailPreview() {
-            val remainingMs = (scroller.duration - scroller.timePassed()).coerceAtLeast(0)
-            if (remainingMs > 1_500) return
+            val elapsedMs = (android.os.SystemClock.uptimeMillis() - flingStartedAtMs).coerceAtLeast(0L)
+            val remainingMs = (estimatedFlingDurationMs - elapsedMs).coerceAtLeast(0L)
+            if (remainingMs > 1_500L) return
 
             val now = android.os.SystemClock.uptimeMillis()
             val intervalMs = when {
@@ -3004,6 +3007,15 @@ stage("Main callback wait", pipelineSnap.map { it.callbackWaitMs })
                             scroller.fling(startX, 0, (-vx).roundToInt(), 0, 0, maxScrollPx(), 0, 0)
                             flingStartX = startX
                             flingFinalX = scroller.finalX
+                            flingStartedAtMs = android.os.SystemClock.uptimeMillis()
+                            // Estimate the real deceleration window from total travel
+                            // and release velocity (average speed is roughly half
+                            // the initial speed for a fling).
+                            estimatedFlingDurationMs = if (abs(vx) > 0f) {
+                                (abs(flingFinalX - flingStartX).toDouble() * 2_000.0 /
+                                    abs(vx).toDouble()).toLong().coerceAtLeast(1L)
+                            } else 0L
+                            lastLandingPreviewAtMs = 0L
                             nextFlingPreviewIndex = 0
                             flingPreviewCount = 0
                             flingCrossedCount = 0
