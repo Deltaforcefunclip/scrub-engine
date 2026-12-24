@@ -2592,7 +2592,8 @@ stage("Main callback wait", pipelineSnap.map { it.callbackWaitMs })
         private var smoothSpeedDp = 0f
 
         // A fast flick uses sparse previews early, then denser samples near
-        // landing so the final part can transition from FAST to NORMAL scrubbing.
+        // landing. All previews stay on the bounded FAST path so they keep the
+        // decoder cursor warm; SETTLE_EXACT alone resolves the final frame.
         private val flingPreviewFractions = floatArrayOf(
             0.10f, 0.30f, 0.52f, 0.68f,
             0.78f, 0.86f, 0.92f, 0.96f, 0.98f, 0.99f, 0.995f, 0.998f, 0.9995f
@@ -2807,16 +2808,11 @@ stage("Main callback wait", pipelineSnap.map { it.callbackWaitMs })
             val candidateMs = (candidateX / pxPerMs)
                 .roundToLong().coerceIn(0L, totalDurationMs)
             if (candidateMs != lastEmittedMs) {
-                // Keep long-distance movement lightweight. Near landing,
-                // use SLOW_DRAG: its tight cache lookup gives precise, low-cost
-                // previews, while NORMAL_DRAG can trigger expensive GOP seeks.
-                // The final exact request is still issued by finishFling().
-                val landingMode = if (fraction >= 0.78f) {
-                    ScrubMode.SLOW_DRAG
-                } else {
-                    mode
-                }
-                emitScrub(candidateMs, landingMode)
+                // Keep the bounded FAST_SWIPE decoder path warm through the
+                // landing tail. SLOW/NORMAL can flush on each cache miss and
+                // stall while chasing the predicted position. The exact final
+                // request in finishFling() remains responsible for frame accuracy.
+                emitScrub(candidateMs, ScrubMode.FAST_SWIPE)
                 flingPreviewCount++
             }
         }
