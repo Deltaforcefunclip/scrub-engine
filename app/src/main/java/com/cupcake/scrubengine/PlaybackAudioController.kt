@@ -352,6 +352,6 @@ internal class PlaybackAudioController(
         const val AUDIO_REUSE_POSITION_TOLERANCE_MS = 45L
         const val AUDIO_CLOCK_DIAGNOSTIC_INTERVAL_MS = 500L
         const val AUDIO_CLOCK_DIAGNOSTIC_THRESHOLD_MS = 15L
-        const val AUDIO_CLOCK_MAX_LEAD_MS = 20L
+        const val AUDIO_CLOCK_MAX_LEAD_MS = 30L
     }
 }
