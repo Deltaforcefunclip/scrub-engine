@@ -4,12 +4,18 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 
-/** Independent audio output; playback starts only after the settled seek is complete. */
-internal class PlaybackAudioController(context: Context) {
+/** Independent audio output; video starts only after audio seek and playback progress. */
+internal class PlaybackAudioController(
+    context: Context,
+    private val onDiagnostic: (String) -> Unit = {}
+) {
     private val appContext = context.applicationContext
+    private val handler = Handler(Looper.getMainLooper())
     private var player: MediaPlayer? = null
     private var activeKey: String? = null
     private var generation = 0
@@ -21,66 +27,67 @@ internal class PlaybackAudioController(context: Context) {
     private var lastSyncedSourceMs = -1L
     private var seekInFlight = false
     private var pendingStartCallback: (() -> Unit)? = null
+    private var audioStartRequestedAtMs = 0L
+    private var audioStartTargetMs = 0L
+    private var audioStartPolls = 0
+
+    private val audioStartPoll = object : Runnable {
+        override fun run() {
+            if (!shouldPlay) return
+            val current = player
+            if (!prepared || current == null) { notifyPlaybackReady(); return }
+            val now = SystemClock.elapsedRealtime()
+            val position = try { current.currentPosition.toLong() } catch (_: Exception) { -1L }
+            val advanced = position >= audioStartTargetMs + AUDIO_PROGRESS_CONFIRM_MS
+            val timedOut = now - audioStartRequestedAtMs >= AUDIO_START_TIMEOUT_MS
+            audioStartPolls++
+            if (advanced || timedOut) {
+                diagnostic("AUDIO_START_" + (if (advanced) "CONFIRMED" else "TIMEOUT") +
+                    " target=" + audioStartTargetMs + "ms position=" + position +
+                    "ms delta=" + (position - audioStartTargetMs) + "ms wait=" +
+                    (now - audioStartRequestedAtMs) + "ms polls=" + audioStartPolls)
+                notifyPlaybackReady()
+            } else {
+                handler.postDelayed(this, AUDIO_POLL_INTERVAL_MS)
+            }
+        }
+    }
 
     fun play(key: String, uri: Uri, sourceMs: Long, onStarted: (() -> Unit)? = null) {
         val target = sourceMs.coerceAtLeast(0L)
         pendingSourceMs = target
         pendingStartCallback = onStarted
         shouldPlay = true
-
-        if (unavailableKey == key) {
-            notifyPlaybackReady()
-            return
-        }
-        if (activeKey != key || player == null) {
-            open(key, uri, target, startWhenReady = true)
-            return
-        }
-
+        handler.removeCallbacks(audioStartPoll)
+        audioStartPolls = 0
+        diagnostic("AUDIO_PLAY_REQUEST key=" + key + " target=" + target + "ms")
+        if (unavailableKey == key) { notifyPlaybackReady(); return }
+        if (activeKey != key || player == null) { open(key, uri, target, startWhenReady = true); return }
         val current = player ?: run { notifyPlaybackReady(); return }
         if (!prepared) return
         try {
-            if (current.isPlaying) {
-                notifyPlaybackReady()
-                return
-            }
-            if (seekInFlight) {
-                if (kotlin.math.abs(seekTargetSourceMs - target) > 45L) {
-                    seekTargetSourceMs = target
-                    current.seekTo(target.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
-                }
-                return
-            }
-            if (lastSyncedSourceMs >= 0L &&
-                kotlin.math.abs(lastSyncedSourceMs - target) <= 45L
-            ) {
-                current.start()
-                notifyPlaybackReady()
-            } else {
-                seekTargetSourceMs = target
-                seekInFlight = true
-                current.seekTo(target.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
-            }
+            if (current.isPlaying) current.pause()
+            if (seekInFlight && kotlin.math.abs(seekTargetSourceMs - target) <= 45L) return
+            seekTargetSourceMs = target
+            seekInFlight = true
+            current.seekTo(target.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+            diagnostic("AUDIO_SEEK_REQUEST key=" + key + " target=" + target + "ms reason=play")
         } catch (e: IllegalStateException) {
             seekInFlight = false
             Log.w(TAG, "AUDIO_PLAY_SYNC_FAILED key=" + key, e)
+            diagnostic("AUDIO_PLAY_SYNC_FAILED target=" + target + "ms")
             notifyPlaybackReady()
         }
     }
 
-    /** Align audio while paused; playback remains silent until play() is called. */
     fun syncPaused(key: String, uri: Uri, sourceMs: Long) {
         val target = sourceMs.coerceAtLeast(0L)
         shouldPlay = false
         pendingStartCallback = null
+        handler.removeCallbacks(audioStartPoll)
         pendingSourceMs = target
         if (unavailableKey == key) return
-
-        if (activeKey != key || player == null) {
-            open(key, uri, target, startWhenReady = false)
-            return
-        }
-
+        if (activeKey != key || player == null) { open(key, uri, target, startWhenReady = false); return }
         val current = player ?: return
         if (!prepared) return
         try {
@@ -88,10 +95,11 @@ internal class PlaybackAudioController(context: Context) {
             seekTargetSourceMs = target
             seekInFlight = true
             current.seekTo(target.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
-            Log.i(TAG, "AUDIO_SYNC_PAUSED key=" + key + " sourceMs=" + target)
+            diagnostic("AUDIO_SYNC_PAUSED key=" + key + " target=" + target + "ms")
         } catch (e: IllegalStateException) {
             seekInFlight = false
             Log.w(TAG, "AUDIO_SYNC_PAUSED_FAILED key=" + key, e)
+            diagnostic("AUDIO_SYNC_PAUSED_FAILED target=" + target + "ms")
         }
     }
 
@@ -109,12 +117,10 @@ internal class PlaybackAudioController(context: Context) {
         try {
             val next = MediaPlayer()
             player = next
-            next.setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
-                    .build()
-            )
+            next.setAudioAttributes(AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                .build())
             next.setOnPreparedListener { ready ->
                 if (token != generation || ready !== player) return@setOnPreparedListener
                 prepared = true
@@ -123,7 +129,7 @@ internal class PlaybackAudioController(context: Context) {
                     seekTargetSourceMs = target
                     seekInFlight = true
                     ready.seekTo(target.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
-                    Log.i(TAG, "AUDIO_SEEK_REQUESTED key=" + key + " sourceMs=" + target)
+                    diagnostic("AUDIO_SEEK_REQUEST key=" + key + " target=" + target + "ms reason=prepared")
                 } catch (e: IllegalStateException) {
                     Log.w(TAG, "AUDIO_PREPARE_SYNC_FAILED key=" + key, e)
                     failAndContinue(key)
@@ -133,24 +139,14 @@ internal class PlaybackAudioController(context: Context) {
                 if (token != generation || completed !== player) return@setOnSeekCompleteListener
                 seekInFlight = false
                 lastSyncedSourceMs = seekTargetSourceMs
-                if (shouldPlay) {
-                    try {
-                        if (!completed.isPlaying) completed.start()
-                        Log.i(TAG, "AUDIO_SEEK_ALIGNED_START key=" + key +
-                            " sourceMs=" + lastSyncedSourceMs)
-                    } catch (e: IllegalStateException) {
-                        Log.w(TAG, "AUDIO_START_AFTER_SEEK_FAILED key=" + key, e)
-                    }
-                    notifyPlaybackReady()
-                } else {
-                    Log.i(TAG, "AUDIO_SEEK_ALIGNED key=" + key +
-                        " sourceMs=" + lastSyncedSourceMs)
-                }
+                val position = try { completed.currentPosition.toLong() } catch (_: Exception) { -1L }
+                diagnostic("AUDIO_SEEK_COMPLETE target=" + lastSyncedSourceMs + "ms position=" +
+                    position + "ms shouldPlay=" + shouldPlay)
+                if (shouldPlay) startAudioAndWaitForProgress(key, completed)
             }
             next.setOnErrorListener { failed, what, extra ->
                 if (token == generation && failed === player) {
-                    Log.i(TAG, "AUDIO_UNAVAILABLE key=" + key +
-                        " what=" + what + " extra=" + extra)
+                    diagnostic("AUDIO_UNAVAILABLE key=" + key + " what=" + what + " extra=" + extra)
                     failAndContinue(key)
                 }
                 true
@@ -158,8 +154,25 @@ internal class PlaybackAudioController(context: Context) {
             next.setDataSource(appContext, uri)
             next.prepareAsync()
         } catch (e: Exception) {
-            Log.i(TAG, "AUDIO_UNAVAILABLE key=" + key + " reason=" + e.message)
+            diagnostic("AUDIO_UNAVAILABLE key=" + key + " reason=" + e.message)
             failAndContinue(key)
+        }
+    }
+
+    private fun startAudioAndWaitForProgress(key: String, current: MediaPlayer) {
+        try {
+            if (!current.isPlaying) current.start()
+            audioStartTargetMs = seekTargetSourceMs.coerceAtLeast(0L)
+            audioStartRequestedAtMs = SystemClock.elapsedRealtime()
+            audioStartPolls = 0
+            diagnostic("AUDIO_START_REQUEST key=" + key + " target=" + audioStartTargetMs +
+                "ms position=" + current.currentPosition + "ms")
+            handler.removeCallbacks(audioStartPoll)
+            handler.postDelayed(audioStartPoll, AUDIO_POLL_INTERVAL_MS)
+        } catch (e: IllegalStateException) {
+            Log.w(TAG, "AUDIO_START_AFTER_SEEK_FAILED key=" + key, e)
+            diagnostic("AUDIO_START_FAILED key=" + key + " reason=" + e.message)
+            notifyPlaybackReady()
         }
     }
 
@@ -167,11 +180,18 @@ internal class PlaybackAudioController(context: Context) {
         unavailableKey = key
         val callback = pendingStartCallback
         pendingStartCallback = null
+        handler.removeCallbacks(audioStartPoll)
         releasePlayer()
         callback?.invoke()
     }
 
+    private fun diagnostic(message: String) {
+        Log.i(TAG, message)
+        onDiagnostic(message)
+    }
+
     private fun notifyPlaybackReady() {
+        handler.removeCallbacks(audioStartPoll)
         val callback = pendingStartCallback
         pendingStartCallback = null
         callback?.invoke()
@@ -180,15 +200,16 @@ internal class PlaybackAudioController(context: Context) {
     fun pause() {
         shouldPlay = false
         pendingStartCallback = null
-        try {
-            if (prepared && player?.isPlaying == true) player?.pause()
-        } catch (_: IllegalStateException) {}
+        handler.removeCallbacks(audioStartPoll)
+        try { if (prepared && player?.isPlaying == true) player?.pause() }
+        catch (_: IllegalStateException) {}
     }
 
     fun release() {
         generation++
         shouldPlay = false
         pendingStartCallback = null
+        handler.removeCallbacks(audioStartPoll)
         releasePlayer()
     }
 
@@ -201,6 +222,7 @@ internal class PlaybackAudioController(context: Context) {
         seekTargetSourceMs = -1L
         lastSyncedSourceMs = -1L
         shouldPlay = false
+        handler.removeCallbacks(audioStartPoll)
         try {
             old?.setOnPreparedListener(null)
             old?.setOnSeekCompleteListener(null)
@@ -211,5 +233,8 @@ internal class PlaybackAudioController(context: Context) {
 
     private companion object {
         const val TAG = "CupcakePlaybackAudio"
+        const val AUDIO_PROGRESS_CONFIRM_MS = 120L
+        const val AUDIO_START_TIMEOUT_MS = 1_500L
+        const val AUDIO_POLL_INTERVAL_MS = 25L
     }
 }
