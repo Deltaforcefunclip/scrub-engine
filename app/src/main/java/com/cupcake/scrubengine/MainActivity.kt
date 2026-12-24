@@ -206,6 +206,18 @@ class MainActivity : AppCompatActivity() {
     private fun schedulePlaybackRetry() {
         if (!isPlaying || playbackRetryPending) return
         playbackRetryPending = true
+        if (playbackPendingRetries <= 5 || playbackPendingRetries % 10 == 0) {
+            diagnostics.recordInfo(
+                "PLAY_RETRY",
+                "session=" + playbackSessionGeneration +
+                    " count=" + playbackPendingRetries +
+                    " delayMs=2 playhead=" + playheadMs +
+                    " lastVideo=" + lastPlaybackSourcePtsMs +
+                    " audio=" + playbackAudio.clockPositionMs() +
+                    " requestInFlight=" + playbackRequestInFlight +
+                    " retryPending=" + playbackRetryPending
+            )
+        }
         handler.postDelayed(playRunnable, 2L)
     }
     private var lastPlaybackHudUpdateWallMs = 0L
@@ -1393,6 +1405,19 @@ class MainActivity : AppCompatActivity() {
                 if (!res.success && !res.isEos && res.renderedPtsMs < 0L) {
                     diagnostics.tracePlayPendingRetry()
                     playbackPendingRetries++
+                    if (playbackPendingRetries <= 5 || playbackPendingRetries % 10 == 0) {
+                        diagnostics.recordInfo(
+                            "PLAY_RETRY_RESULT",
+                            "session=" + playbackSessionGeneration +
+                                " count=" + playbackPendingRetries +
+                                " success=" + res.success +
+                                " eos=" + res.isEos +
+                                " pts=" + res.renderedPtsMs +
+                                " skipped=" + res.framesSkipped +
+                                " readyDepth=" + res.playbackReadyDepth +
+                                " underflows=" + res.playbackQueueUnderflows
+                        )
+                    }
                     schedulePlaybackRetry()
                     return@stepFrameInClip
                 }
