@@ -31,6 +31,12 @@ internal class PlaybackAudioController(
     private var audioStartTargetMs = 0L
     private var audioStartPolls = 0
     private var lastDriftCheckWallMs = 0L
+    // MediaPlayer.currentPosition is millisecond-valued and may update in coarse
+    // bursts. Extrapolate between observations using the monotonic clock so the
+    // video scheduler does not wait for a quantized position jump on every frame.
+    private var audioClockBasePositionMs = -1L
+    private var audioClockBaseNs = 0L
+    private var lastClockDiagnosticWallMs = 0L
 
     private val audioStartPoll = object : Runnable {
         override fun run() {
@@ -114,7 +120,32 @@ internal class PlaybackAudioController(
         if (!shouldPlay || !prepared) return -1L
         val current = player ?: return -1L
         return try {
-            if (current.isPlaying) current.currentPosition.toLong().coerceAtLeast(0L) else -1L
+            if (!current.isPlaying) return -1L
+            val nowNs = SystemClock.elapsedRealtimeNanos()
+            val rawMs = current.currentPosition.toLong().coerceAtLeast(0L)
+            if (audioClockBasePositionMs < 0L || audioClockBaseNs == 0L) {
+                audioClockBasePositionMs = rawMs
+                audioClockBaseNs = nowNs
+            }
+            val estimatedMs = audioClockBasePositionMs +
+                ((nowNs - audioClockBaseNs).coerceAtLeast(0L) / 1_000_000L)
+            // Re-anchor only when the platform clock has advanced beyond our
+            // estimate. A stale/coarse raw value must not pull the clock back.
+            if (rawMs > estimatedMs) {
+                audioClockBasePositionMs = rawMs
+                audioClockBaseNs = nowNs
+            }
+            val clockMs = maxOf(rawMs, estimatedMs)
+            val nowWallMs = SystemClock.elapsedRealtime()
+            if (nowWallMs - lastClockDiagnosticWallMs >= AUDIO_CLOCK_DIAGNOSTIC_INTERVAL_MS) {
+                lastClockDiagnosticWallMs = nowWallMs
+                val lagMs = clockMs - rawMs
+                if (lagMs >= AUDIO_CLOCK_DIAGNOSTIC_THRESHOLD_MS) {
+                    diagnostic("AUDIO_CLOCK_INTERPOLATED raw=" + rawMs + "ms estimated=" +
+                        clockMs + "ms lead=" + lagMs + "ms")
+                }
+            }
+            clockMs
         } catch (_: IllegalStateException) {
             -1L
         }
@@ -137,6 +168,8 @@ internal class PlaybackAudioController(
     fun syncPaused(key: String, uri: Uri, sourceMs: Long) {
         val target = sourceMs.coerceAtLeast(0L)
         shouldPlay = false
+        audioClockBasePositionMs = -1L
+        audioClockBaseNs = 0L
         pendingStartCallback = null
         handler.removeCallbacks(audioStartPoll)
         pendingSourceMs = target
@@ -224,6 +257,9 @@ internal class PlaybackAudioController(
     private fun startAudioAndWaitForProgress(key: String, current: MediaPlayer) {
         try {
             if (!current.isPlaying) current.start()
+            audioClockBasePositionMs = current.currentPosition.toLong().coerceAtLeast(0L)
+            audioClockBaseNs = SystemClock.elapsedRealtimeNanos()
+            lastClockDiagnosticWallMs = 0L
             audioStartTargetMs = seekTargetSourceMs.coerceAtLeast(0L)
             audioStartRequestedAtMs = SystemClock.elapsedRealtime()
             audioStartPolls = 0
@@ -264,6 +300,8 @@ internal class PlaybackAudioController(
 
     fun pause() {
         shouldPlay = false
+        audioClockBasePositionMs = -1L
+        audioClockBaseNs = 0L
         pendingStartCallback = null
         handler.removeCallbacks(audioStartPoll)
         try { if (prepared && player?.isPlaying == true) player?.pause() }
@@ -287,6 +325,9 @@ internal class PlaybackAudioController(
         seekTargetSourceMs = -1L
         lastSyncedSourceMs = -1L
         lastDriftCheckWallMs = 0L
+        audioClockBasePositionMs = -1L
+        audioClockBaseNs = 0L
+        lastClockDiagnosticWallMs = 0L
         shouldPlay = false
         handler.removeCallbacks(audioStartPoll)
         try {
@@ -304,5 +345,7 @@ internal class PlaybackAudioController(
         const val AUDIO_POLL_INTERVAL_MS = 25L
         const val AUDIO_DRIFT_CHECK_INTERVAL_MS = 500L
         const val AUDIO_REUSE_POSITION_TOLERANCE_MS = 45L
+        const val AUDIO_CLOCK_DIAGNOSTIC_INTERVAL_MS = 500L
+        const val AUDIO_CLOCK_DIAGNOSTIC_THRESHOLD_MS = 25L
     }
 }
