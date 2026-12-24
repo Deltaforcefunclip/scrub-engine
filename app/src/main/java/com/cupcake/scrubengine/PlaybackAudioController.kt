@@ -30,6 +30,7 @@ internal class PlaybackAudioController(
     private var audioStartRequestedAtMs = 0L
     private var audioStartTargetMs = 0L
     private var audioStartPolls = 0
+    private var lastDriftCheckWallMs = 0L
 
     private val audioStartPoll = object : Runnable {
         override fun run() {
@@ -80,6 +81,36 @@ internal class PlaybackAudioController(
         }
     }
 
+    /**
+     * Reconcile the independent MediaPlayer clock with the source PTS of each
+     * presented video frame. MediaPlayer can drift after a long playback run;
+     * without periodic correction that offset persists until the next restart.
+     */
+    fun syncToVideoPosition(key: String, sourceMs: Long) {
+        if (!shouldPlay || !prepared || activeKey != key || seekInFlight) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastDriftCheckWallMs < AUDIO_DRIFT_CHECK_INTERVAL_MS) return
+        lastDriftCheckWallMs = now
+        val current = player ?: return
+        if (!current.isPlaying) return
+        val audioPosition = try { current.currentPosition.toLong() } catch (_: Exception) { -1L }
+        if (audioPosition < 0L) return
+        val target = sourceMs.coerceAtLeast(0L)
+        val drift = audioPosition - target
+        if (kotlin.math.abs(drift) < AUDIO_DRIFT_THRESHOLD_MS) return
+        try {
+            seekTargetSourceMs = target
+            seekInFlight = true
+            diagnostic("AUDIO_DRIFT_RESYNC_REQUEST target=" + target + "ms audio=" +
+                audioPosition + "ms drift=" + drift + "ms")
+            current.seekTo(target.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+        } catch (e: IllegalStateException) {
+            seekInFlight = false
+            Log.w(TAG, "AUDIO_DRIFT_RESYNC_FAILED key=" + key, e)
+            diagnostic("AUDIO_DRIFT_RESYNC_FAILED target=" + target + "ms")
+        }
+    }
+
     fun syncPaused(key: String, uri: Uri, sourceMs: Long) {
         val target = sourceMs.coerceAtLeast(0L)
         shouldPlay = false
@@ -114,6 +145,7 @@ internal class PlaybackAudioController(
         prepared = false
         seekInFlight = false
         lastSyncedSourceMs = -1L
+        lastDriftCheckWallMs = 0L
         try {
             val next = MediaPlayer()
             player = next
@@ -142,7 +174,14 @@ internal class PlaybackAudioController(
                 val position = try { completed.currentPosition.toLong() } catch (_: Exception) { -1L }
                 diagnostic("AUDIO_SEEK_COMPLETE target=" + lastSyncedSourceMs + "ms position=" +
                     position + "ms shouldPlay=" + shouldPlay)
-                if (shouldPlay) startAudioAndWaitForProgress(key, completed)
+                if (shouldPlay) {
+                    if (completed.isPlaying) {
+                        diagnostic("AUDIO_RESYNC_COMPLETE target=" + lastSyncedSourceMs +
+                            "ms position=" + position + "ms")
+                    } else {
+                        startAudioAndWaitForProgress(key, completed)
+                    }
+                }
             }
             next.setOnErrorListener { failed, what, extra ->
                 if (token == generation && failed === player) {
@@ -224,6 +263,7 @@ internal class PlaybackAudioController(
         seekInFlight = false
         seekTargetSourceMs = -1L
         lastSyncedSourceMs = -1L
+        lastDriftCheckWallMs = 0L
         shouldPlay = false
         handler.removeCallbacks(audioStartPoll)
         try {
@@ -239,5 +279,7 @@ internal class PlaybackAudioController(
         const val AUDIO_PROGRESS_CONFIRM_MS = 0L
         const val AUDIO_START_TIMEOUT_MS = 0L
         const val AUDIO_POLL_INTERVAL_MS = 25L
+        const val AUDIO_DRIFT_CHECK_INTERVAL_MS = 500L
+        const val AUDIO_DRIFT_THRESHOLD_MS = 180L
     }
 }
