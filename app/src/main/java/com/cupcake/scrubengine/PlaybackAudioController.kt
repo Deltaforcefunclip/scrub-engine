@@ -37,6 +37,10 @@ internal class PlaybackAudioController(
     private var audioClockBasePositionMs = -1L
     private var audioClockBaseNs = 0L
     private var lastClockDiagnosticWallMs = 0L
+    private var clockSampleCalls = 0L
+    private var clockRawUpdates = 0L
+    private var clockCapHits = 0L
+    private var lastClockRawMs = -1L
 
     private val audioStartPoll = object : Runnable {
         override fun run() {
@@ -123,6 +127,11 @@ internal class PlaybackAudioController(
             if (!current.isPlaying) return -1L
             val nowNs = SystemClock.elapsedRealtimeNanos()
             val rawMs = current.currentPosition.toLong().coerceAtLeast(0L)
+            clockSampleCalls++
+            if (rawMs != lastClockRawMs) {
+                clockRawUpdates++
+                lastClockRawMs = rawMs
+            }
             if (audioClockBasePositionMs < 0L || audioClockBaseNs == 0L) {
                 audioClockBasePositionMs = rawMs
                 audioClockBaseNs = nowNs
@@ -140,15 +149,15 @@ internal class PlaybackAudioController(
             // when MediaPlayer's position updates stall or the output path is late.
             val maxLeadMs = AUDIO_CLOCK_MAX_LEAD_MS
             val clockMs = maxOf(rawMs, minOf(estimatedMs, rawMs + maxLeadMs))
+            val leadMs = clockMs - rawMs
+            val capped = estimatedMs > rawMs + maxLeadMs
+            if (capped) clockCapHits++
             val nowWallMs = SystemClock.elapsedRealtime()
             if (nowWallMs - lastClockDiagnosticWallMs >= AUDIO_CLOCK_DIAGNOSTIC_INTERVAL_MS) {
                 lastClockDiagnosticWallMs = nowWallMs
-                val leadMs = clockMs - rawMs
-                if (leadMs >= AUDIO_CLOCK_DIAGNOSTIC_THRESHOLD_MS) {
-                    diagnostic("AUDIO_CLOCK_INTERPOLATED raw=" + rawMs + "ms estimated=" +
-                        estimatedMs + "ms used=" + clockMs + "ms lead=" + leadMs +
-                        "ms capped=" + (estimatedMs > rawMs + maxLeadMs))
-                }
+                diagnostic("AUDIO_CLOCK_STATS calls=$clockSampleCalls rawUpdates=$clockRawUpdates " +
+                    "capHits=$clockCapHits raw=${rawMs}ms estimated=${estimatedMs}ms used=${clockMs}ms " +
+                    "lead=${leadMs}ms cappedNow=$capped maxLead=${maxLeadMs}ms")
             }
             clockMs
         } catch (_: IllegalStateException) {
@@ -333,6 +342,10 @@ internal class PlaybackAudioController(
         audioClockBasePositionMs = -1L
         audioClockBaseNs = 0L
         lastClockDiagnosticWallMs = 0L
+        clockSampleCalls = 0L
+        clockRawUpdates = 0L
+        clockCapHits = 0L
+        lastClockRawMs = -1L
         shouldPlay = false
         handler.removeCallbacks(audioStartPoll)
         try {
