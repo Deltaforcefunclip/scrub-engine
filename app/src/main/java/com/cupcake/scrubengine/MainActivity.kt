@@ -109,6 +109,8 @@ class MainActivity : AppCompatActivity() {
         playbackAudio.syncPaused(active.clip.sourceKey, active.clip.uri, sourceMs)
     }
     @Volatile private var isPlaying = false
+    // Invalidates worker callbacks that belong to a playback session stopped by pause/resume.
+    @Volatile private var playbackSessionGeneration = 0L
     private var playbackStartPending = false
     private var playbackPendingRetries = 0
     private var holdDirection = 0
@@ -1237,6 +1239,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun beginPlaybackAfterAudioReady() {
         if (isFinishing || isDestroyed || isPlaying) return
+        playbackSessionGeneration++
         diagnostics.recordPlaybackResume(System.nanoTime())
         playbackPendingRetries = 0
         val active = findPlacement(playheadMs)
@@ -1276,6 +1279,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun stopPlayback() {
+        playbackSessionGeneration++
         playbackStartPending = false
         engine?.cancelInFlightFrame()
         playbackPendingRetries = 0
@@ -1299,6 +1303,7 @@ class MainActivity : AppCompatActivity() {
     private fun runNextPlayFrame(isRetry: Boolean = false) {
         diagnostics.tracePlayLoopEntry()
         if (!isPlaying || playbackRequestInFlight || playbackRetryPending) return
+        val playbackSession = playbackSessionGeneration
         val eng = engine ?: return stopPlayback()
         val list = placements()
         if (list.isEmpty()) return stopPlayback()
@@ -1338,21 +1343,25 @@ class MainActivity : AppCompatActivity() {
             fallbackSourceMs = fallbackSourceMs,
             onClipInfo = { applyClipInfoUpdate(activePl.clip.sourceKey, it) },
             onWorkerComplete = { workerResult ->
-                workerCompletedAtNs.set(System.nanoTime())
-                // Publish the native presentation PTS before opening the request gate.
-                // The main-thread Choreographer may run before onResult is delivered;
-                // without this early publication it can evaluate the audio gate against
-                // the previous frame and schedule the next decode too early.
-                if (isPlaying && workerResult.renderedPtsMs >= 0L) {
-                    lastPlaybackSourcePtsMs = workerResult.renderedPtsMs
+                // A worker may finish after pause and even after a new resume began.
+                // Never let an old session publish a PTS or release the new request gate.
+                if (playbackSession == playbackSessionGeneration) {
+                    workerCompletedAtNs.set(System.nanoTime())
+                    // Publish the native presentation PTS before opening the request gate.
+                    // The main-thread Choreographer may run before onResult is delivered;
+                    // without this early publication it can evaluate the audio gate against
+                    // the previous frame and schedule the next decode too early.
+                    if (isPlaying && workerResult.renderedPtsMs >= 0L) {
+                        lastPlaybackSourcePtsMs = workerResult.renderedPtsMs
+                    }
+                    playbackRequestInFlight = false
                 }
-                playbackRequestInFlight = false
             },
             onResult = { res ->
                 val callbackStartNs = System.nanoTime()
                 diagnostics.recordPlaybackNativeCallback(callbackStartNs)
                 diagnostics.tracePlayStepCallback(!isPlaying)
-                if (!isPlaying) return@stepFrameInClip
+                if (playbackSession != playbackSessionGeneration || !isPlaying) return@stepFrameInClip
                 diagnostics.recordPlaybackQueue(res.playbackReadyDepth, res.playbackQueueUnderflows, res.playbackPreparedFrames, res.playbackPresentedFrames)
                 // A single non-blocking decoder poll may only feed input and have
                 // no output ready yet. Retry asynchronously instead of stopping.
