@@ -1110,20 +1110,26 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
     // flick target when intermediate previews fail; using lastPtsUs as a
     // proximity gate caused every following pointer sample to flush the
     // decoder again before the in-flight GOP could catch up.
+    const bool forwardTargetJump =
+        mode == MODE_FAST_SWIPE &&
+        eng->scrubForwardSeekPending &&
+        targetUs > eng->scrubForwardSeekTargetUs + 1500000;
     const bool forwardSeekProgressed =
         mode == MODE_FAST_SWIPE &&
         !eng->needsResync &&
         eng->scrubForwardSeekPending &&
         nowUs() - eng->scrubForwardSeekLastCallUs <= 250000 &&
         targetUs >= eng->scrubForwardSeekTargetUs &&
+        !forwardTargetJump &&
         (eng->diagQueuedBuffers > eng->scrubForwardQueuedAtLastCall ||
          eng->diagDequeuedBuffers > eng->scrubForwardDequeuedAtLastCall);
     const bool continueForwardSeek = forwardSeekProgressed && !reverseTarget;
-    // Reposition when the decoder cursor drifts far from a forward flick
-    // target. A reverse cache miss must also seek back to the preceding sync
-    // frame; decoding forward from the old cursor cannot reach that target.
+    // Reposition on a large jump between sparse flick samples. Small target
+    // advances keep the current GOP warm, while a >1.5s jump starts near the
+    // new target instead of letting preview PTS trail the moving playhead.
+    // Reverse cache misses still seek to the preceding sync frame.
     bool doFlush = !continueForwardSeek &&
-        (forceFlush || eng->needsResync || reverseTarget ||
+        (forceFlush || eng->needsResync || reverseTarget || forwardTargetJump ||
          (eng->lastPtsUs >= 0 && targetUs - eng->lastPtsUs > 1500000));
     if (doFlush) {
         // During a fast forward flick, start from the nearest sync point rather
