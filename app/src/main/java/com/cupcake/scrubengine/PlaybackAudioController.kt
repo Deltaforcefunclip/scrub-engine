@@ -89,6 +89,17 @@ internal class PlaybackAudioController(
      * The next playback pacing stage will use the audio clock to schedule video
      * frames; this observer is intentionally diagnostic-only.
      */
+    /** Current MediaPlayer position used as the playback master clock. */
+    fun clockPositionMs(): Long {
+        if (!shouldPlay || !prepared) return -1L
+        val current = player ?: return -1L
+        return try {
+            if (current.isPlaying) current.currentPosition.toLong().coerceAtLeast(0L) else -1L
+        } catch (_: IllegalStateException) {
+            -1L
+        }
+    }
+
     fun syncToVideoPosition(key: String, sourceMs: Long) {
         if (!shouldPlay || !prepared || activeKey != key || seekInFlight) return
         val now = SystemClock.elapsedRealtime()
