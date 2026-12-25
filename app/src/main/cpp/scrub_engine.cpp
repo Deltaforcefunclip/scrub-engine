@@ -1493,7 +1493,6 @@ stats[19] = eng->diagInputStatus;
     stats[29] = eng->diagResumeTargetUs;
     stats[30] = eng->diagResumeFirstOutputPtsUs;
     stats[37] = eng->diagResumeFirstEligiblePtsUs;
-    stats[37] = eng->diagResumeFirstEligiblePtsUs;
     stats[33] = (jlong)eng->playbackReadyFrames.size();
     stats[34] = eng->playbackQueueUnderflows;
     stats[35] = eng->playbackPreparedFrames;
