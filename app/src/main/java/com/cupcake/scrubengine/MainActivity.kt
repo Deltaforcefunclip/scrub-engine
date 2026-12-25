@@ -1516,7 +1516,9 @@ class MainActivity : AppCompatActivity() {
                                 "origin=$playbackTransitionOrigin pts=${outSourceMs}ms tapToPresent=${"%.1f".format(tapToPresentMs)}ms " +
                                     "readyToPresent=${"%.1f".format(readyToPresentMs)}ms callbackToPresent=${"%.1f".format(callbackToPresentMs)}ms " +
                                     "native=${"%.1f".format(res.nativeWallMs)}ms queue=${"%.1f".format(res.workerQueueMs)}ms " +
-                                    "callbackWait=${"%.1f".format(res.mainCallbackWaitMs)}ms"
+                                    "callbackWait=${"%.1f".format(res.mainCallbackWaitMs)}ms " +
+                                "resumeTarget=${res.decoderResumeTargetUs / 1000L}ms firstOutput=${res.decoderResumeFirstOutputPtsUs / 1000L}ms " +
+                                "firstEligible=${res.decoderResumeFirstEligiblePtsUs / 1000L}ms"
                             )
                         }
                         diagnostics.recordPlaybackPresented(res.presentedAtNs)
