@@ -99,6 +99,18 @@ class MainActivity : AppCompatActivity() {
     private val playbackAudio by lazy {
         PlaybackAudioController(applicationContext) { message ->
             diagnostics.recordInfo("AUDIO_CLOCK", message)
+            if (message.startsWith("AUDIO_PLAY_REQUEST") ||
+                message.startsWith("AUDIO_REUSE_PAUSED_BUFFER") ||
+                message.startsWith("AUDIO_START_REQUEST") ||
+                message.startsWith("AUDIO_START_CONFIRMED") ||
+                message.startsWith("AUDIO_START_TIMEOUT") ||
+                message.startsWith("AUDIO_SEEK_REQUEST") ||
+                message.startsWith("AUDIO_SEEK_COMPLETE") ||
+                message.startsWith("AUDIO_SEEK_CORRECT") ||
+                message.startsWith("AUDIO_SYNC_PAUSED_") ||
+                message.startsWith("AUDIO_PAUSE_CAPTURE")) {
+                diagnostics.recordInfo("AUDIO_TRANSITION_TRACE", message)
+            }
         }
     }
     private val audioSyncRunnable = Runnable {
@@ -1304,7 +1316,7 @@ class MainActivity : AppCompatActivity() {
         playbackTapNs = System.nanoTime()
         playbackAudioReadyNs = 0L
         playbackFirstFrameTraceLogged = false
-        diagnostics.recordInfo("PLAY_START_TRACE", "origin=$playbackTransitionOrigin playhead=${playheadMs}ms")
+        diagnostics.recordInfo("PLAY_START_TRACE", "origin=$playbackTransitionOrigin playhead=${playheadMs}ms source=${sourceMs}ms")
         diagnostics.recordPlaybackPlayTap(playbackTapNs)
         btnPlay.setIconType(IconView.Type.PAUSE)
         playbackAudio.play(active.clip.sourceKey, active.clip.uri, sourceMs) {
@@ -2543,7 +2555,8 @@ class MainActivity : AppCompatActivity() {
         private val criticalTraceEvents = ArrayList<MetricEvent>(120)
         private val criticalTraceTags = setOf(
             "PLAY_START_TRACE", "PLAY_AUDIO_READY_TRACE", "PLAY_FIRST_FRAME_TRACE",
-            "PLAY_GATE_WAIT", "PLAY_RETRY", "PLAY_RETRY_RESULT", "PLAY_CYCLE", "PLAY_SCHEDULER"
+            "PLAY_GATE_WAIT", "PLAY_RETRY", "PLAY_RETRY_RESULT", "PLAY_CYCLE", "PLAY_SCHEDULER",
+            "AUDIO_TRANSITION_TRACE"
         )
         private val maxCriticalTraceEvents = 120
         private val maxEvents = 400
