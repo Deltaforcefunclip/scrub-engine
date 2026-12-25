@@ -126,7 +126,7 @@ internal class PlaybackAudioController(
             seekTargetSourceMs = target
             seekCorrectionAttempts = 0
             seekInFlight = true
-            current.seekTo(target.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+            seekClosest(current, target)
             diagnostic("AUDIO_SEEK_REQUEST key=" + key + " target=" + target +
                 "ms reason=play_rearm delta=" + positionDelta + "ms")
         } catch (e: IllegalStateException) {
@@ -245,7 +245,7 @@ internal class PlaybackAudioController(
 
             seekTargetSourceMs = target
             seekInFlight = true
-            current.seekTo(target.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+            seekClosest(current, target)
             diagnostic("AUDIO_SYNC_PAUSED_SEEK key=" + key + " target=" + target +
                 "ms position=" + currentPosition + "ms delta=" + positionDelta +
                 "ms action=seek")
@@ -283,7 +283,7 @@ internal class PlaybackAudioController(
                     seekTargetSourceMs = target
                     seekCorrectionAttempts = 0
                     seekInFlight = true
-                    ready.seekTo(target.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+                    seekClosest(ready, target)
                     diagnostic("AUDIO_SEEK_REQUEST key=" + key + " target=" + target + "ms reason=prepared")
                 } catch (e: IllegalStateException) {
                     Log.w(TAG, "AUDIO_PREPARE_SYNC_FAILED key=" + key, e)
@@ -308,7 +308,7 @@ internal class PlaybackAudioController(
                         " target=" + target + "ms position=" + position +
                         "ms lag=" + seekErrorMs + "ms")
                     try {
-                        completed.seekTo(target.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+                        seekClosest(completed, target)
                         return@setOnSeekCompleteListener
                     } catch (_: IllegalStateException) {
                         seekInFlight = false
@@ -369,7 +369,7 @@ internal class PlaybackAudioController(
                     " target=" + targetMs + "ms position=" + position +
                     "ms lag=" + lag + "ms action=retry_while_paused")
                 try {
-                    current.seekTo(targetMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+                    seekClosest(current, targetMs)
                     return@postDelayed
                 } catch (_: IllegalStateException) {
                     seekInFlight = false
@@ -379,6 +379,14 @@ internal class PlaybackAudioController(
                 position + "ms lag=" + lag + "ms")
             startAudioAndWaitForProgress(key, current)
         }, AUDIO_PRESTART_VERIFY_DELAY_MS)
+    }
+
+    // The legacy seekTo(int) uses the previous sync sample. On this device that
+    // can make MediaPlayer jump back to an earlier GOP when start() follows a
+    // paused seek, despite currentPosition reporting the requested target.
+    // API 26+ supports an explicit closest-sync seek; minSdk is 29.
+    private fun seekClosest(current: MediaPlayer, targetMs: Long) {
+        current.seekTo(targetMs.coerceAtLeast(0L), MediaPlayer.SEEK_CLOSEST)
     }
 
     private fun startAudioAndWaitForProgress(key: String, current: MediaPlayer) {
