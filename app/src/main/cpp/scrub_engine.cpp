@@ -1424,6 +1424,16 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeStepFrame(
     bool fastPlay = (direction == 3 || direction == 4 || direction == 5);
     const bool prepareOnly = (direction == 4);
     const bool presentOnly = (direction == 5);
+    // Apply the new playback request serial BEFORE deciding whether this is a
+    // resume. The PREPARE warmup (direction 4) runs before PRESENT (direction 5);
+    // previously it reset lastPlayWallUs only after the resume-target check, so
+    // a new session could inherit the prior session's target/first-output trace.
+    if (fastPlay && eng->playbackQueueSerial != requestSerial) {
+        eng->clearPlaybackReadyQueue();
+        eng->playbackQueueSerial = requestSerial;
+        eng->lastPlayWallUs = 0;
+        eng->resumeCatchupPending = false;
+    }
     if (fastPlay && eng->lastPlayWallUs <= 0 && !eng->resumeCatchupPending) {
         eng->resumeCatchupPending = true;
         const int64_t fallbackResumeTargetUs = eng->lastPtsUs +
@@ -1632,14 +1642,6 @@ stats[19] = eng->diagInputStatus;
     bool ok = false;
     int decodedFrames = 0;
     if (fastPlay) {
-        // A serial change invalidates every prepared frame. GL cleanup happens here,
-        // on the single decoder/EGL owner thread (never on the UI cancellation thread).
-        if (eng->playbackQueueSerial != requestSerial) {
-            eng->clearPlaybackReadyQueue();
-            eng->playbackQueueSerial = requestSerial;
-            eng->lastPlayWallUs = 0;
-        }
-
         const int64_t tickUs = nowUs();
         const bool resumeCatchup = eng->resumeCatchupPending;
         const bool startingPlayback = eng->lastPlayWallUs <= 0;
