@@ -53,10 +53,37 @@ internal class PlaybackAudioController(
             if (!prepared || current == null) { notifyPlaybackReady(); return }
             val now = SystemClock.elapsedRealtime()
             val position = try { current.currentPosition.toLong() } catch (_: Exception) { -1L }
+            audioStartPolls++
+
+            // Some MediaPlayer builds briefly expose the requested seek position,
+            // then jump back to the pre-seek head as soon as start() begins.
+            // Do not release video against that stale audio head: pause and repeat
+            // the seek once, then let the normal seek-complete path restart audio.
+            val startLag = audioStartTargetMs - position
+            if (position >= 0L &&
+                startLag > AUDIO_SEEK_CORRECTION_THRESHOLD_MS &&
+                now - audioStartRequestedAtMs >= AUDIO_START_CORRECTION_GRACE_MS &&
+                current.isPlaying &&
+                seekCorrectionAttempts < AUDIO_SEEK_CORRECTION_MAX_ATTEMPTS) {
+                seekCorrectionAttempts++
+                try {
+                    current.pause()
+                    seekInFlight = true
+                    current.seekTo(audioStartTargetMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+                    diagnostic("AUDIO_START_CORRECT attempt=" + seekCorrectionAttempts +
+                        " target=" + audioStartTargetMs + "ms position=" + position +
+                        "ms lag=" + startLag + "ms")
+                    return
+                } catch (e: IllegalStateException) {
+                    seekInFlight = false
+                    diagnostic("AUDIO_START_CORRECT_FAILED target=" + audioStartTargetMs +
+                        "ms position=" + position + "ms reason=" + e.message)
+                }
+            }
+
             val advanced = audioStartBaselineMs >= 0L &&
                 position >= audioStartBaselineMs + AUDIO_PROGRESS_CONFIRM_MS
             val timedOut = now - audioStartRequestedAtMs >= AUDIO_START_TIMEOUT_MS
-            audioStartPolls++
             if (advanced || timedOut) {
                 diagnostic("AUDIO_START_" + (if (advanced) "CONFIRMED" else "TIMEOUT") +
                     " target=" + audioStartTargetMs + "ms position=" + position +
@@ -94,6 +121,7 @@ internal class PlaybackAudioController(
             val currentPosition = current.currentPosition.toLong()
             val positionDelta = kotlin.math.abs(currentPosition - target)
             if (positionDelta <= AUDIO_REUSE_POSITION_TOLERANCE_MS) {
+                seekCorrectionAttempts = 0
                 seekTargetSourceMs = target
                 seekInFlight = false
                 lastSyncedSourceMs = target
@@ -430,6 +458,7 @@ internal class PlaybackAudioController(
         const val TAG = "CupcakePlaybackAudio"
         const val AUDIO_PROGRESS_CONFIRM_MS = 35L
         const val AUDIO_START_TIMEOUT_MS = 240L
+        const val AUDIO_START_CORRECTION_GRACE_MS = 50L
         const val AUDIO_SEEK_CORRECTION_THRESHOLD_MS = 120L
         const val AUDIO_SEEK_CORRECTION_MAX_ATTEMPTS = 1
         const val AUDIO_POLL_INTERVAL_MS = 25L
