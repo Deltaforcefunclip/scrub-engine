@@ -1411,7 +1411,6 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeStepFrame(
     eng->diagQueueInputUs = 0;
     eng->diagExtractorAdvanceUs = 0;
     eng->diagCacheCopyUs = 0;
-    eng->diagResumeFirstEligiblePtsUs = -1;
     eng->diagInputStatus = -999;
     eng->diagOutputStatus = -999;
     eng->diagQueuedBuffers = 0;
