@@ -164,3 +164,36 @@ Commit `5a95b8b2d93b2943631f6905dd933bc786c171f6` introduces `PlaybackTextureSlo
 - `Retired` when a stale/queued slot is discarded.
 
 The queue remains single-threaded, bounded at three, and uses the same decode/present order. The current synchronous release point is intentionally not a substitute for a GPU fence; B3 must add a real fence/retirement protocol before a second context can consume slots. No presentation thread, EGL sharing, decoder, scheduler, or pacing behavior was changed in B1.
+
+## Playback/A-V acceptance — Build #450 (2026-12-25)
+
+Status: **accepted as final for the current playback synchronization issue** by the project owner.
+
+Build #450 commit `9535def31f67ea7453360273b1c2714c810b0908` passed GitHub Actions and device validation on INFINIX X6873 / Android 16 / arm64-v8a.
+
+Accepted results:
+- Audio/video clock drift stayed approximately 5–22 ms in sampled playback; no raw lag hits were recorded.
+- No GL owner-thread violations.
+- Active playback measured 33.36 FPS; average image interval was approximately 30 ms.
+- Resume after scrub/step generally presented the first eligible frame within roughly 109–245 ms. Rare first-frame delays around 425–491 ms remain accepted.
+- The owner explicitly considers the occasional loss/delay of one initial frame non-critical and accepts Build #450 as the final result for this issue.
+
+Preserved audio behavior:
+- Keep the MediaPlayer clock and pause/resume coordination established in #414 and #417.
+- Keep `SEEK_CLOSEST` repositioning from #450.
+- Keep native playback-origin anchoring from #447 and paused-position reuse from #449.
+- Do not modify audio clock, audio seek mode, or resume synchronization without a reproducible regression and supporting diagnostics.
+
+The first-frame outliers are no longer an active optimization target. Future work must preserve this accepted baseline and focus on independent engine architecture, lifecycle safety, and integration readiness.
+
+## Lifecycle and ownership follow-up status
+
+A source re-audit after #450 confirms that several earlier Stage B0 / thread-ownership blockers have already been addressed in the current branch:
+
+- A 1x1 EGL pbuffer is used to keep the GL context current after window-surface detach, allowing later texture cleanup.
+- Window EGL surface teardown is performed before replacing/releasing the native window.
+- Cross-thread `nativeUpdateLatestSerial()` now publishes only the atomic cancellation token; playback timing state is left to the serial worker.
+- Native JNI open/close/detach/destroy operations are routed through `CupcakeNativeScrubWorker`.
+
+These are source-level confirmations, not a substitute for device lifecycle tests. Before enabling any second EGL context or presentation thread, validate repeated attach/detach, clip switch after detach, close after detach, and full destroy/recreate. Keep the current single-thread GL presentation path as the fallback and accepted runtime baseline.
+
