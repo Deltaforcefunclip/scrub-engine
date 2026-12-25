@@ -104,6 +104,8 @@ class MainActivity : AppCompatActivity() {
                 message.startsWith("AUDIO_START_REQUEST") ||
                 message.startsWith("AUDIO_START_CONFIRMED") ||
                 message.startsWith("AUDIO_START_TIMEOUT") ||
+                message.startsWith("AUDIO_START_CORRECT") ||
+                message.startsWith("AUDIO_START_CORRECT_FAILED") ||
                 message.startsWith("AUDIO_SEEK_REQUEST") ||
                 message.startsWith("AUDIO_SEEK_COMPLETE") ||
                 message.startsWith("AUDIO_SEEK_CORRECT") ||
