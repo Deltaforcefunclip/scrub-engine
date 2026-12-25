@@ -55,32 +55,19 @@ internal class PlaybackAudioController(
             val position = try { current.currentPosition.toLong() } catch (_: Exception) { -1L }
             audioStartPolls++
 
-            // Some MediaPlayer builds briefly expose the requested seek position,
-            // then jump back to the pre-seek head as soon as start() begins.
-            // Do not release video against that stale audio head: pause and repeat
-            // the seek once, then let the normal seek-complete path restart audio.
+            // Never seek a running MediaPlayer to repair a startup lag.
+            // On the test device, seekTo() while audio is playing can replay a
+            // short segment even when seek-complete reports the requested target.
+            // Keep the audio stream continuous and let the existing audio gate
+            // wait for its clock to catch up; record the anomaly for diagnosis.
             val startLag = audioStartTargetMs - position
             if (position >= 0L &&
                 startLag > AUDIO_SEEK_CORRECTION_THRESHOLD_MS &&
                 now - audioStartRequestedAtMs >= AUDIO_START_CORRECTION_GRACE_MS &&
-                current.isPlaying &&
-                seekCorrectionAttempts < AUDIO_SEEK_CORRECTION_MAX_ATTEMPTS) {
-                seekCorrectionAttempts++
-                try {
-                    // Correct the live audio head without pausing/restarting MediaPlayer.
-                    // On affected devices, start() after a successful corrective seek can
-                    // restore the pre-seek decoder head and recreate the same lag.
-                    seekInFlight = true
-                    current.seekTo(audioStartTargetMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
-                    diagnostic("AUDIO_START_CORRECT attempt=" + seekCorrectionAttempts +
-                        " target=" + audioStartTargetMs + "ms position=" + position +
-                        "ms lag=" + startLag + "ms action=seek_while_playing")
-                    return
-                } catch (e: IllegalStateException) {
-                    seekInFlight = false
-                    diagnostic("AUDIO_START_CORRECT_FAILED target=" + audioStartTargetMs +
-                        "ms position=" + position + "ms reason=" + e.message)
-                }
+                audioStartPolls == 1) {
+                diagnostic("AUDIO_START_LAG_OBSERVED target=" + audioStartTargetMs +
+                    "ms position=" + position + "ms lag=" + startLag +
+                    "ms action=keep_audio_continuous")
             }
 
             val advanced = audioStartBaselineMs >= 0L &&
