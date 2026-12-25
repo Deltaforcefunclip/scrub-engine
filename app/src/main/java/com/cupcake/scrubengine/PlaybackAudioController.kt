@@ -104,14 +104,25 @@ internal class PlaybackAudioController(
                 return
             }
 
-            // Re-arm the paused audio decoder at the exact requested Play
-            // position before starting. On the test device, a buffer that reports
-            // the correct paused position can expose an older position again just
-            // after start(), making video wait hundreds of milliseconds for audio
-            // to catch up. A seek while still paused avoids the risky corrective
-            // seek on a running stream that previously caused audible repetition.
             val currentPosition = current.currentPosition.toLong()
             val positionDelta = currentPosition - target
+
+            // syncPaused() already seeks to the exact landing position after a
+            // scrub/step, or deliberately retains a paused head within tolerance.
+            // Repeating that seek at Play creates a second decoder reposition on
+            // some devices; seek-complete can report the target, then start()
+            // exposes the older decoder head. Reuse the verified paused position
+            // instead of issuing a redundant play_rearm seek.
+            if (!seekInFlight && lastSyncedSourceMs == target &&
+                currentPosition >= 0L &&
+                kotlin.math.abs(positionDelta) <= AUDIO_REUSE_POSITION_TOLERANCE_MS) {
+                diagnostic("AUDIO_PLAY_REUSE_PAUSED target=" + target +
+                    "ms position=" + currentPosition + "ms delta=" +
+                    positionDelta + "ms action=start_without_reseek")
+                startAudioAndWaitForProgress(key, current)
+                return
+            }
+
             seekTargetSourceMs = target
             seekCorrectionAttempts = 0
             seekInFlight = true
