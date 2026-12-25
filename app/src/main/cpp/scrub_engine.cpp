@@ -208,6 +208,9 @@ public:
     int64_t diagResumeFirstOutputPtsUs = -1;
     int64_t diagResumeFirstEligiblePtsUs = -1;
     bool diagResumeFirstPresentedLogged = false;
+    int64_t diagResumeStartUs = 0;
+    int64_t diagResumeFirstOutputAtUs = 0;
+    int32_t diagResumeDiscardedFrames = 0;
     int32_t diagInputStatus = -999;
     int32_t diagOutputStatus = -999;
     int32_t diagQueuedBuffers = 0;
@@ -834,9 +837,11 @@ public:
         if (outIdx >= 0) {
                 if (info.size > 0 && diagResumeFirstOutputPtsUs < 0) {
                 diagResumeFirstOutputPtsUs = info.presentationTimeUs;
-                LOGI("RESUME_FIRST_DECODER_OUTPUT ptsUs=%lld targetUs=%lld",
+                diagResumeFirstOutputAtUs = nowUs();
+                LOGI("RESUME_FIRST_DECODER_OUTPUT ptsUs=%lld targetUs=%lld elapsedMs=%.1f",
                      (long long)diagResumeFirstOutputPtsUs,
-                     (long long)diagResumeTargetUs);
+                     (long long)diagResumeTargetUs,
+                     diagResumeStartUs > 0 ? (double)(diagResumeFirstOutputAtUs - diagResumeStartUs) / 1000.0 : -1.0);
             }
             const int64_t currentSerial = activeStepSerial.load(std::memory_order_relaxed);
             if (!ignoreSerialCancellation && currentSerial >= 0 && latestSerial.load(std::memory_order_relaxed) != currentSerial) {
@@ -854,9 +859,15 @@ public:
                 diagResumeTargetUs >= 0 &&
                 info.presentationTimeUs + frameDeltaUs / 2 >= diagResumeTargetUs) {
                 diagResumeFirstEligiblePtsUs = info.presentationTimeUs;
-                LOGI("RESUME_FIRST_ELIGIBLE_FRAME ptsUs=%lld targetUs=%lld",
+                LOGI("RESUME_FIRST_ELIGIBLE_FRAME ptsUs=%lld targetUs=%lld elapsedMs=%.1f discarded=%d prerollMs=%.1f",
                      (long long)diagResumeFirstEligiblePtsUs,
-                     (long long)diagResumeTargetUs);
+                     (long long)diagResumeTargetUs,
+                     diagResumeStartUs > 0 ? (double)(nowUs() - diagResumeStartUs) / 1000.0 : -1.0,
+                     diagResumeDiscardedFrames,
+                     diagResumeFirstOutputAtUs > 0 ? (double)(nowUs() - diagResumeFirstOutputAtUs) / 1000.0 : -1.0);
+            }
+            if (info.size > 0 && !render && resumeCatchupPending && diagResumeTargetUs >= 0) {
+                ++diagResumeDiscardedFrames;
             }
             const int64_t releaseStartUs = nowUs();
             AMediaCodec_releaseOutputBuffer(codec, outIdx, render);
@@ -1446,14 +1457,28 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeStepFrame(
         eng->diagResumeFirstOutputPtsUs = -1;
         eng->diagResumeFirstEligiblePtsUs = -1;
         eng->diagResumeFirstPresentedLogged = false;
+        eng->diagResumeStartUs = nowUs();
+        eng->diagResumeFirstOutputAtUs = 0;
+        eng->diagResumeDiscardedFrames = 0;
+        LOGI("PLAYBACK_RESUME_BEGIN serial=%lld targetUs=%lld lastPtsUs=%lld needsResync=%d resumeNeedsResync=%d resyncTargetUs=%lld extractorPtsUs=%lld",
+             (long long)requestSerial, (long long)eng->resumeCatchupTargetUs,
+             (long long)eng->lastPtsUs, eng->needsResync ? 1 : 0,
+             eng->resumeNeedsResync ? 1 : 0, (long long)eng->resyncTargetUs,
+             (long long)AMediaExtractor_getSampleTime(eng->extractor));
     }
     // A cache hit changes the displayed frame without moving MediaCodec.
     // Flush/seek exactly once, immediately before playback queue priming.
     if (fastPlay && eng->resumeCatchupPending &&
         (eng->needsResync || eng->resumeNeedsResync)) {
         const int64_t resumeTargetUs = std::max<int64_t>(0, eng->resumeCatchupTargetUs);
+        const int64_t extractorBeforeUs = AMediaExtractor_getSampleTime(eng->extractor);
         AMediaExtractor_seekTo(eng->extractor, resumeTargetUs, AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC);
+        const int64_t extractorAfterUs = AMediaExtractor_getSampleTime(eng->extractor);
         AMediaCodec_flush(eng->codec);
+        LOGI("PLAYBACK_RESUME_RESYNC targetUs=%lld visiblePtsUs=%lld extractorBeforeUs=%lld extractorAfterUs=%lld reasonNeeds=%d reasonCache=%d",
+             (long long)resumeTargetUs, (long long)eng->lastPtsUs,
+             (long long)extractorBeforeUs, (long long)extractorAfterUs,
+             eng->needsResync ? 1 : 0, eng->resumeNeedsResync ? 1 : 0);
         eng->inputEos = false;
         eng->outputEos = false;
         eng->needsResync = false;
