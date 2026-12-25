@@ -125,6 +125,7 @@ class MainActivity : AppCompatActivity() {
     private var stepRequestInFlight = false
     private var stepAudioSyncPending = false
     private var playbackPendingRetries = 0
+    private var playbackRetryStartNs = 0L
     private var holdDirection = 0
     private var lastPlayStepWallMs = 0L
     private var lastPlaybackUiUpdateWallMs = 0L
@@ -1326,6 +1327,7 @@ class MainActivity : AppCompatActivity() {
         playbackSessionGeneration++
         diagnostics.recordPlaybackResume(System.nanoTime())
         playbackPendingRetries = 0
+        playbackRetryStartNs = 0L
         val active = findPlacement(playheadMs)
         // The currently visible frame is the playback origin. Do not reset this
         // to -1: doing so bypasses audio-clock pacing and immediately triggers
@@ -1452,6 +1454,7 @@ class MainActivity : AppCompatActivity() {
                 if (!res.success && !res.isEos && res.renderedPtsMs < 0L) {
                     diagnostics.tracePlayPendingRetry()
                     playbackPendingRetries++
+                    if (playbackRetryStartNs == 0L) playbackRetryStartNs = System.nanoTime()
                     if (playbackPendingRetries <= 5 || playbackPendingRetries % 10 == 0) {
                         diagnostics.recordInfo(
                             "PLAY_RETRY_RESULT",
@@ -1462,7 +1465,17 @@ class MainActivity : AppCompatActivity() {
                                 " pts=" + res.renderedPtsMs +
                                 " skipped=" + res.framesSkipped +
                                 " readyDepth=" + res.playbackReadyDepth +
-                                " underflows=" + res.playbackQueueUnderflows
+                                " underflows=" + res.playbackQueueUnderflows +
+                                " retryAgeMs=" + "%.1f".format((System.nanoTime() - playbackRetryStartNs) / 1_000_000.0) +
+                                " nativeMs=" + "%.1f".format(res.nativeWallMs) +
+                                " queued=" + res.decoderQueuedBuffers + " dequeued=" + res.decoderDequeuedBuffers +
+                                " outTimeout=" + res.decoderOutputTimeouts +
+                                " inputStatus=" + res.decoderInputStatus + " outputStatus=" + res.decoderOutputStatus +
+                                " lastQueuedPts=" + res.decoderLastQueuedPtsUs / 1000L +
+                                " extractorPts=" + res.decoderExtractorSamplePtsUs / 1000L +
+                                " resumeTarget=" + res.decoderResumeTargetUs / 1000L +
+                                " firstOutput=" + res.decoderResumeFirstOutputPtsUs / 1000L +
+                                " firstEligible=" + res.decoderResumeFirstEligiblePtsUs / 1000L
                         )
                     }
                     schedulePlaybackRetry()
@@ -1484,6 +1497,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 } else if (outSourceMs >= 0L) {
                     playbackPendingRetries = 0
+                    playbackRetryStartNs = 0L
                 }
 
                 if (outSourceMs >= 0L) {
