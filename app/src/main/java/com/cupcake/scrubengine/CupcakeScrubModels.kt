@@ -80,6 +80,7 @@ data class FrameStepResult(
     val decoderResumeFailures: Int = 0,
     val decoderResumeTargetUs: Long = -1L,
     val decoderResumeFirstOutputPtsUs: Long = -1L,
+    val decoderResumeFirstEligiblePtsUs: Long = -1L,
     val presentedAtNs: Long = 0L,
     val decodedFrames: Int = 0,
     val playbackReadyDepth: Int = 0,
