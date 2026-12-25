@@ -85,7 +85,7 @@ class NativeScrubEngine : CupcakeScrubEngine {
     // Direction 5 presents one queued texture without doing decoder work.
     private fun nativePlaybackPresent(handle: Long, serial: Long, outStats: LongArray): Boolean {
         if (playbackNeedsWarmup.compareAndSet(true, false)) {
-            val warmupStats = LongArray(37).also { it[0] = -1L }
+            val warmupStats = LongArray(38).also { it[0] = -1L }
             nativeStepFrame(handle, 4, serial, warmupStats)
         }
         outStats.fill(0L)
@@ -95,7 +95,7 @@ class NativeScrubEngine : CupcakeScrubEngine {
 
     private fun nativePlaybackPrepare(handle: Long, serial: Long) {
         if (serial != scrubSerial.get()) return
-        val prepareStats = LongArray(37).also { it[0] = -1L }
+        val prepareStats = LongArray(38).also { it[0] = -1L }
         nativeStepFrame(handle, 4, serial, prepareStats)
     }
     private external fun nativeMarkNeedsResync(handle: Long, sourceUs: Long)
