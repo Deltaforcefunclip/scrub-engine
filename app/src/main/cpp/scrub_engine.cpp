@@ -1396,7 +1396,11 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeStepFrame(
     } stepFlightGuard{eng};
     if (eng->latestSerial.load(std::memory_order_acquire) != requestSerial) return JNI_FALSE;
     int64_t t0 = nowUs();
-    jlong stats[37] = {-1, 0, 0, 0, 0, 0, 0, 0, (jlong)eng->frameCache.size(), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -999, -999, 0, 0, -1, -1};
+    jlong stats[38] = {};
+    stats[0] = -1;
+    stats[8] = (jlong)eng->frameCache.size();
+    stats[19] = -999;
+    stats[20] = -999;
     eng->diagInputWaitUs = 0;
     eng->diagOutputWaitUs = 0;
     eng->diagReleaseUs = 0;
@@ -1407,6 +1411,7 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeStepFrame(
     eng->diagQueueInputUs = 0;
     eng->diagExtractorAdvanceUs = 0;
     eng->diagCacheCopyUs = 0;
+    eng->diagResumeFirstEligiblePtsUs = -1;
     eng->diagInputStatus = -999;
     eng->diagOutputStatus = -999;
     eng->diagQueuedBuffers = 0;
@@ -1487,11 +1492,12 @@ stats[19] = eng->diagInputStatus;
     stats[28] = eng->diagResumeFailures;
     stats[29] = eng->diagResumeTargetUs;
     stats[30] = eng->diagResumeFirstOutputPtsUs;
+    stats[37] = eng->diagResumeFirstEligiblePtsUs;
     stats[33] = (jlong)eng->playbackReadyFrames.size();
     stats[34] = eng->playbackQueueUnderflows;
     stats[35] = eng->playbackPreparedFrames;
     stats[36] = eng->playbackPresentedFrames;
-    env->SetLongArrayRegion(outStats, 0, 37, stats);
+    env->SetLongArrayRegion(outStats, 0, 38, stats);
             return JNI_TRUE;
         }
         // Manual frame stepping uses an independent, complete GOP refill.
@@ -1583,7 +1589,7 @@ stats[19] = eng->diagInputStatus;
     stats[28] = eng->diagResumeFailures;
     stats[29] = eng->diagResumeTargetUs;
     stats[30] = eng->diagResumeFirstOutputPtsUs;
-    env->SetLongArrayRegion(outStats, 0, 33, stats);
+    env->SetLongArrayRegion(outStats, 0, 38, stats);
         return ok ? JNI_TRUE : JNI_FALSE;
     }
 
