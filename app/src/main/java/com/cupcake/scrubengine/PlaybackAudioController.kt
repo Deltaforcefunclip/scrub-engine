@@ -104,28 +104,20 @@ internal class PlaybackAudioController(
                 return
             }
 
-            // Pause already leaves MediaPlayer prepared and buffered. Scrub-end
-            // also performs syncPaused(). Re-seeking an already aligned player
-            // here adds a decoder/audio pipeline stall immediately after Play.
+            // Re-arm the paused audio decoder at the exact requested Play
+            // position before starting. On the test device, a buffer that reports
+            // the correct paused position can expose an older position again just
+            // after start(), making video wait hundreds of milliseconds for audio
+            // to catch up. A seek while still paused avoids the risky corrective
+            // seek on a running stream that previously caused audible repetition.
             val currentPosition = current.currentPosition.toLong()
-            val positionDelta = kotlin.math.abs(currentPosition - target)
-            if (positionDelta <= AUDIO_REUSE_POSITION_TOLERANCE_MS) {
-                seekCorrectionAttempts = 0
-                seekTargetSourceMs = target
-                seekInFlight = false
-                lastSyncedSourceMs = target
-                diagnostic("AUDIO_REUSE_PAUSED_BUFFER target=" + target +
-                    "ms position=" + currentPosition + "ms delta=" + positionDelta + "ms")
-                startAudioAndWaitForProgress(key, current)
-                return
-            }
-
+            val positionDelta = currentPosition - target
             seekTargetSourceMs = target
             seekCorrectionAttempts = 0
             seekInFlight = true
             current.seekTo(target.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
-            diagnostic("AUDIO_SEEK_REQUEST key=" + key + " target=" + target + "ms reason=play delta=" +
-                (currentPosition - target) + "ms")
+            diagnostic("AUDIO_SEEK_REQUEST key=" + key + " target=" + target +
+                "ms reason=play_rearm delta=" + positionDelta + "ms")
         } catch (e: IllegalStateException) {
             seekInFlight = false
             Log.w(TAG, "AUDIO_PLAY_SYNC_FAILED key=" + key, e)
