@@ -309,11 +309,14 @@ internal class PlaybackAudioController(
                     if (completed.isPlaying) {
                         diagnostic("AUDIO_RESYNC_COMPLETE target=" + lastSyncedSourceMs +
                             "ms position=" + position + "ms")
-                        // The correction seek completed on the running player.
-                        // Re-arm progress confirmation without calling start() again.
+                        // A running stream must not be paused/restarted here.
                         startAudioAndWaitForProgress(key, completed)
                     } else {
-                        startAudioAndWaitForProgress(key, completed)
+                        // MediaPlayer can report the requested seek position in
+                        // OnSeekComplete, then briefly expose the previous decoder
+                        // head if start() is called immediately. Verify the paused
+                        // position once more before allowing audio to run.
+                        confirmPausedSeekBeforeStart(key, completed, token, target)
                     }
                 }
             }
@@ -330,6 +333,41 @@ internal class PlaybackAudioController(
             diagnostic("AUDIO_UNAVAILABLE key=" + key + " reason=" + e.message)
             failAndContinue(key)
         }
+    }
+
+    private fun confirmPausedSeekBeforeStart(
+        key: String,
+        current: MediaPlayer,
+        token: Int,
+        targetMs: Long
+    ) {
+        handler.postDelayed({
+            if (token != generation || current !== player || !shouldPlay ||
+                activeKey != key || seekTargetSourceMs != targetMs) return@postDelayed
+            if (current.isPlaying) {
+                startAudioAndWaitForProgress(key, current)
+                return@postDelayed
+            }
+            val position = try { current.currentPosition.toLong() } catch (_: Exception) { -1L }
+            val lag = targetMs - position
+            if (position >= 0L && lag > AUDIO_SEEK_CORRECTION_THRESHOLD_MS &&
+                seekCorrectionAttempts < AUDIO_SEEK_CORRECTION_MAX_ATTEMPTS) {
+                seekCorrectionAttempts++
+                seekInFlight = true
+                diagnostic("AUDIO_PRESTART_RESEEK attempt=" + seekCorrectionAttempts +
+                    " target=" + targetMs + "ms position=" + position +
+                    "ms lag=" + lag + "ms action=retry_while_paused")
+                try {
+                    current.seekTo(targetMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+                    return@postDelayed
+                } catch (_: IllegalStateException) {
+                    seekInFlight = false
+                }
+            }
+            diagnostic("AUDIO_PRESTART_CHECK target=" + targetMs + "ms position=" +
+                position + "ms lag=" + lag + "ms")
+            startAudioAndWaitForProgress(key, current)
+        }, AUDIO_PRESTART_VERIFY_DELAY_MS)
     }
 
     private fun startAudioAndWaitForProgress(key: String, current: MediaPlayer) {
@@ -441,6 +479,7 @@ internal class PlaybackAudioController(
     private companion object {
         const val TAG = "CupcakePlaybackAudio"
         const val AUDIO_PROGRESS_CONFIRM_MS = 35L
+        const val AUDIO_PRESTART_VERIFY_DELAY_MS = 45L
         const val AUDIO_START_TIMEOUT_MS = 240L
         const val AUDIO_START_CORRECTION_GRACE_MS = 50L
         const val AUDIO_SEEK_CORRECTION_THRESHOLD_MS = 120L
