@@ -1493,6 +1493,7 @@ stats[19] = eng->diagInputStatus;
     stats[29] = eng->diagResumeTargetUs;
     stats[30] = eng->diagResumeFirstOutputPtsUs;
     stats[37] = eng->diagResumeFirstEligiblePtsUs;
+    stats[37] = eng->diagResumeFirstEligiblePtsUs;
     stats[33] = (jlong)eng->playbackReadyFrames.size();
     stats[34] = eng->playbackQueueUnderflows;
     stats[35] = eng->playbackPreparedFrames;
@@ -1589,6 +1590,7 @@ stats[19] = eng->diagInputStatus;
     stats[28] = eng->diagResumeFailures;
     stats[29] = eng->diagResumeTargetUs;
     stats[30] = eng->diagResumeFirstOutputPtsUs;
+    stats[37] = eng->diagResumeFirstEligiblePtsUs;
     env->SetLongArrayRegion(outStats, 0, 38, stats);
         return ok ? JNI_TRUE : JNI_FALSE;
     }
@@ -1622,7 +1624,8 @@ stats[19] = eng->diagInputStatus;
     stats[28] = eng->diagResumeFailures;
     stats[29] = eng->diagResumeTargetUs;
     stats[30] = eng->diagResumeFirstOutputPtsUs;
-    env->SetLongArrayRegion(outStats, 0, 33, stats);
+    stats[37] = eng->diagResumeFirstEligiblePtsUs;
+    env->SetLongArrayRegion(outStats, 0, 38, stats);
         return JNI_TRUE;
     }
 
@@ -1772,11 +1775,12 @@ stats[19] = eng->diagInputStatus;
     stats[28] = eng->diagResumeFailures;
     stats[29] = eng->diagResumeTargetUs;
     stats[30] = eng->diagResumeFirstOutputPtsUs;
+    stats[37] = eng->diagResumeFirstEligiblePtsUs;
     stats[33] = (jlong)eng->playbackReadyFrames.size();
     stats[34] = eng->playbackQueueUnderflows;
     stats[35] = eng->playbackPreparedFrames;
     stats[36] = eng->playbackPresentedFrames;
-    env->SetLongArrayRegion(outStats, 0, 37, stats);
+    env->SetLongArrayRegion(outStats, 0, 38, stats);
     return (ok || eos) ? JNI_TRUE : JNI_FALSE;
 }
 
