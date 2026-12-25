@@ -444,7 +444,7 @@ class NativeScrubEngine : CupcakeScrubEngine {
             stepStatsBuffer.fill(0L)
             stepStatsBuffer[0] = -1L
             val nativeStartNs = System.nanoTime()
-            val ok = if (direction == 3) nativePlaybackPresent(h, requestSerial, stepStatsBuffer)
+            val ok = if (direction == 3) nativePlaybackPresent(h, requestSerial, fallbackSourceMs, stepStatsBuffer)
             else nativeStepFrame(h, direction, requestSerial, stepStatsBuffer)
             val nativeWallMs = (System.nanoTime() - nativeStartNs) / 1_000_000f
             val workerQueueMs = (workerStartNs - requestNs) / 1_000_000f
