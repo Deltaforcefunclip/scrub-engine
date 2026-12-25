@@ -36,7 +36,7 @@ class NativeScrubEngine : CupcakeScrubEngine {
     private var cachedClipInfo: VideoClipInfo? = null
     private val infoBuffer = LongArray(6)
     private val scrubStatsBuffer = LongArray(9)
-    private val stepStatsBuffer = LongArray(37)
+    private val stepStatsBuffer = LongArray(38)
     private val playbackNeedsWarmup = AtomicBoolean(true)
 
     private data class PendingScrubRequest(
@@ -474,6 +474,7 @@ class NativeScrubEngine : CupcakeScrubEngine {
                 decoderResumeFailures = stepStatsBuffer[28].toInt(),
                 decoderResumeTargetUs = stepStatsBuffer[29],
                 decoderResumeFirstOutputPtsUs = stepStatsBuffer[30],
+                decoderResumeFirstEligiblePtsUs = stepStatsBuffer[37],
                 presentedAtNs = stepStatsBuffer[31],
                 decodedFrames = stepStatsBuffer[32].toInt(),
                 playbackReadyDepth = stepStatsBuffer[33].toInt(),
