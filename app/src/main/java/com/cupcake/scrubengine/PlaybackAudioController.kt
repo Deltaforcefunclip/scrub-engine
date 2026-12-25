@@ -67,12 +67,14 @@ internal class PlaybackAudioController(
                 seekCorrectionAttempts < AUDIO_SEEK_CORRECTION_MAX_ATTEMPTS) {
                 seekCorrectionAttempts++
                 try {
-                    current.pause()
+                    // Correct the live audio head without pausing/restarting MediaPlayer.
+                    // On affected devices, start() after a successful corrective seek can
+                    // restore the pre-seek decoder head and recreate the same lag.
                     seekInFlight = true
                     current.seekTo(audioStartTargetMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
                     diagnostic("AUDIO_START_CORRECT attempt=" + seekCorrectionAttempts +
                         " target=" + audioStartTargetMs + "ms position=" + position +
-                        "ms lag=" + startLag + "ms")
+                        "ms lag=" + startLag + "ms action=seek_while_playing")
                     return
                 } catch (e: IllegalStateException) {
                     seekInFlight = false
@@ -328,6 +330,9 @@ internal class PlaybackAudioController(
                     if (completed.isPlaying) {
                         diagnostic("AUDIO_RESYNC_COMPLETE target=" + lastSyncedSourceMs +
                             "ms position=" + position + "ms")
+                        // The correction seek completed on the running player.
+                        // Re-arm progress confirmation without calling start() again.
+                        startAudioAndWaitForProgress(key, completed)
                     } else {
                         startAudioAndWaitForProgress(key, completed)
                     }
