@@ -83,7 +83,15 @@ class NativeScrubEngine : CupcakeScrubEngine {
 
     // Direction 4 prepares decoder output into the GL-owner ready queue.
     // Direction 5 presents one queued texture without doing decoder work.
-    private fun nativePlaybackPresent(handle: Long, serial: Long, outStats: LongArray): Boolean {
+    private var playbackOriginSerial = -1L
+
+    private fun nativePlaybackPresent(handle: Long, serial: Long, sourceMs: Long, outStats: LongArray): Boolean {
+        // Anchor every new playback session to the selected timeline source PTS.
+        // Do not let a stale native lastPtsUs from an earlier scrub/step choose it.
+        if (playbackOriginSerial != serial) {
+            nativeMarkNeedsResync(handle, sourceMs.coerceAtLeast(0L) * 1000L)
+            playbackOriginSerial = serial
+        }
         if (playbackNeedsWarmup.compareAndSet(true, false)) {
             val warmupStats = LongArray(38).also { it[0] = -1L }
             nativeStepFrame(handle, 4, serial, warmupStats)
@@ -388,7 +396,7 @@ class NativeScrubEngine : CupcakeScrubEngine {
                 if (ok && workerSurface?.isValid == true) {
                     stepStatsBuffer.fill(0L)
                     stepStatsBuffer[0] = -1L
-                    rendered = if (direction == 3) nativePlaybackPresent(h, requestSerial, stepStatsBuffer)
+                    rendered = if (direction == 3) nativePlaybackPresent(h, requestSerial, fallbackSourceMs, stepStatsBuffer)
                     else nativeStepFrame(h, direction, requestSerial, stepStatsBuffer)
                     if (stepStatsBuffer[0] >= 0L) framePtsMs = stepStatsBuffer[0] / 1000L
                     frameDecodeMs = stepStatsBuffer[1] / 1000f
